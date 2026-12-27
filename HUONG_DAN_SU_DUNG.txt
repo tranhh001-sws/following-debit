@@ -1,0 +1,31 @@
+============================================================
+KONOIKE VINA — DEBIT & FOLLOWING MANAGER
+Hướng dẫn sử dụng nhanh
+============================================================
+
+1. TRANG CHỦ QUẢN LÝ NHIỀU KHÁCH HÀNG:
+   - Mở D:\konoike-debit-manager\index.html bằng Chrome hoặc Edge.
+   - Màn hình đầu tiên là Trang chủ hiển thị danh sách khách hàng (mặc định có Nishi Tokyo).
+   - Bấm "+ Thêm khách hàng mới" để thêm khách khác (có thể sao chép bảng giá từ Nishi).
+   - Khi đang làm việc, bấm "🏠 Trang chủ" hoặc chọn ô "Khách:" trên thanh trên cùng để
+     chuyển nhanh giữa các khách hàng.
+
+2. QUẢN LÝ & QUAN SÁT NHIỀU KỲ (26 THÁNG TRƯỚC → 25 THÁNG NÀY):
+   - Ô "Kỳ (26→25)" trên thanh trên cùng có đầy đủ các kỳ từ 2024 đến 2028 + Tùy chỉnh ngày.
+   - Kỳ nào đã có dữ liệu sẽ có chấm xanh ● nổi bật.
+   - Thanh "Các kỳ có dữ liệu" ngay dưới thanh tab giúp bấm chuyển qua lại giữa các kỳ
+     (T08/2026, T10/2026, T11/2026, T12/2026...) chỉ bằng 1 click.
+   - Mở Tab "1. Following" → "📊 Tổng quan các kỳ" để xem bảng so sánh Nhập / Xuất /
+     Debit KCTC / Debit Khách / Lợi nhuận của tất cả các kỳ trên cùng 1 màn hình.
+   - Mỗi kỳ lưu riêng Debit KCTC và Debit Khách nên nhập thêm kỳ cũ không bao giờ ghi đè kỳ mới.
+
+3. SỐ TỜ KHAI NHẬP (CDS) HIỂN THỊ HÀNG DỌC:
+   - Ở Tab "1. Following" → "Sheet NHẬP", cột Số tờ khai nhập (CDS) hiển thị từng số
+     tờ khai trên từng dòng dọc riêng biệt, tự đếm số lượng tờ khai (VD: 5 tờ khai, 10 tờ khai),
+     nhấn Enter để thêm dòng tờ khai mới. Khi xuất Excel cũng tự bật Wrap Text xuống dòng.
+
+4. ĐẨY THẲNG FOLLOWING → DEBIT NOTE (CHỈ NHẬP THÊM CBM) & CHỈNH BẢNG GIÁ:
+   - Tại Following bấm "⚡ Chuyển sang Debit (nhập CBM)" để kéo toàn bộ lô Done trong kỳ,
+     nhập CBM (nhấn Enter nhảy dòng) và tạo Debit Note ngay.
+   - Tại Tab "4. Bảng giá & Cấu hình" bấm "✏️ Chỉnh sửa tên phí & sắp xếp" hoặc
+     "📥 Import file bảng giá" để đổi tên chi phí, thêm phí mới và tự sắp xếp.

@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KONOIKE VINA — Following &amp; Debit Note Manager</title>
+  <link rel="stylesheet" href="css/styles.css" />
+  <!-- Excel Read (SheetJS) & Styled Formula Write (ExcelJS) -->
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
+</head>
+<body>
+  <!-- Top Header -->
+  <header class="topbar">
+    <div class="brand" style="cursor:pointer" id="btnBrandHome" title="Về Trang chủ danh sách khách hàng">
+      <div class="brand-logo">KN</div>
+      <div>
+        <div class="brand-title">KONOIKE VINA — Debit &amp; Following Manager</div>
+        <div class="brand-sub" id="topbarCustomerSub">Trang chủ quản lý khách hàng</div>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <button class="btn btn-dark-ghost btn-sm" id="btnGoHome" title="Về Trang chủ (Danh sách khách hàng)">
+        🏠 Trang chủ
+      </button>
+
+      <!-- Quick Customer Switcher (visible inside a customer workspace) -->
+      <div class="period-pill hidden" id="customerSwitchPill">
+        <label for="globalCustomerSelect">Khách:</label>
+        <select id="globalCustomerSelect" style="max-width: 190px;"></select>
+      </div>
+
+      <!-- Period Selector (26 -> 25 across 2024..2028 + Custom) -->
+      <div class="period-pill hidden" id="periodControlPill">
+        <label for="globalPeriodSelect">Kỳ (26→25):</label>
+        <select id="globalPeriodSelect" style="max-width: 280px;"></select>
+        <span id="customRangeWrap" class="hidden" style="display:inline-flex;align-items:center;gap:4px;">
+          <input type="date" id="globalCustomFrom" />
+          <span style="color:#bfdbfe">→</span>
+          <input type="date" id="globalCustomTo" />
+        </span>
+      </div>
+
+      <div class="period-pill hidden" id="exRateControlPill">
+        <label for="globalExRate">Tỷ giá:</label>
+        <input type="number" id="globalExRate" value="26080" step="10" style="width: 80px; text-align: right;" />
+        <span style="color:#bfdbfe; font-size:11.5px;">₫/$</span>
+      </div>
+
+      <button class="btn btn-dark-ghost btn-sm" id="btnBackupJson" title="Sao lưu toàn bộ các khách hàng & bảng giá ra file JSON">
+        Sao lưu
+      </button>
+      <button class="btn btn-dark-ghost btn-sm" id="btnRestoreJson" title="Khôi phục từ file JSON đã sao lưu">
+        Khôi phục
+      </button>
+      <input type="file" id="inputRestoreJson" accept=".json" class="hidden" />
+    </div>
+  </header>
+
+  <!-- Main Navigation Tabs (visible when inside a customer workspace) -->
+  <nav class="nav-tabs-bar hidden" id="navTabsBar">
+    <div class="main-tabs" id="mainTabs">
+      <button class="main-tab active" data-tab="following">
+        <span>1. Following (Nhập / Xuất / Các kỳ)</span>
+        <span class="tab-badge" id="badgeFollowing">0</span>
+      </button>
+      <button class="main-tab" data-tab="kctc">
+        <span>2. Debit KCTC (VND) &amp; Đối chiếu</span>
+        <span class="tab-badge" id="badgeKctc">0</span>
+        <span class="tab-badge warn hidden" id="badgeDiff">0 lệch</span>
+      </button>
+      <button class="main-tab" data-tab="nishi">
+        <span id="tabLabelCustomerDebit">3. Debit Note Nishi (USD)</span>
+        <span class="tab-badge" id="badgeNishi">0</span>
+      </button>
+      <button class="main-tab" data-tab="tariff">
+        <span>4. Bảng giá &amp; Cấu hình</span>
+      </button>
+    </div>
+
+    <div class="nav-quick-actions">
+      <button class="btn btn-outline btn-sm" id="btnLoadSample" title="Nạp lại đầy đủ 5 kỳ (08–12/2026) từ toàn bộ file Debit KCTC &amp; Nishi">
+        Nạp đủ 5 kỳ (08–12/2026)
+      </button>
+      <button class="btn btn-success btn-sm" id="btnQuickExportNishi">
+        Xuất Excel Debit
+      </button>
+    </div>
+  </nav>
+
+  <!-- Quick Period History Strip (shows periods with data for 1-click switching!) -->
+  <div class="period-strip hidden" id="periodStripBar"></div>
+
+  <!-- Hidden File Inputs for Excel Uploads -->
+  <input type="file" id="fileFollowing" accept=".xlsx,.xls,.xlsm" class="hidden" />
+  <input type="file" id="fileKctc" accept=".xlsx,.xls,.xlsm" class="hidden" />
+  <input type="file" id="fileNishi" accept=".xlsx,.xls,.xlsm" class="hidden" />
+  <input type="file" id="fileTariff" accept=".xlsx,.xls,.xlsm" class="hidden" />
+
+  <!-- Main Workspace -->
+  <main class="container" id="appRoot">
+    <!-- Dynamic Home or Customer Content rendered here -->
+  </main>
+
+  <!-- Modal Container -->
+  <div id="modalRoot" class="hidden"></div>
+
+  <!-- Toast Notifications -->
+  <div class="toast-container" id="toastRoot"></div>
+
+  <!-- Application Scripts -->
+  <script src="js/nishi-history.js"></script>
+  <script src="js/defaults.js"></script>
+  <script src="js/calculator.js"></script>
+  <script src="js/excel-import.js"></script>
+  <script src="js/excel-export.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
