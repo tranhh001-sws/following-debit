@@ -1,9 +1,11 @@
 (function () {
-  const STORAGE_KEY = 'konoike_debit_manager_v4';
-  const LEGACY_KEYS = ['konoike_debit_manager_v3', 'konoike_debit_manager_v2', 'konoike_debit_manager_v1'];
+  const STORAGE_KEY = 'konoike_debit_manager_v5';
+  const LEGACY_KEYS = ['konoike_debit_manager_v4', 'konoike_debit_manager_v3', 'konoike_debit_manager_v2', 'konoike_debit_manager_v1'];
 
   const Defaults = window.KonoikeApp.Defaults;
   const NishiHistory = window.KonoikeApp.NishiHistory;
+  const ViKhongHistory = window.KonoikeApp.ViKhongHistory;
+  const ViKhongUI = window.KonoikeApp.ViKhongUI;
   const Calc = window.KonoikeApp.Calc;
   const Importer = window.KonoikeApp.Import;
   const Exporter = window.KonoikeApp.Export;
@@ -16,6 +18,7 @@
     followingSearch: '',
 
     kctcSub: 'reconcile',
+    vkVendorSub: 'overview',
     reconcileFilter: 'all',
     kctcSearch: '',
 
@@ -29,17 +32,25 @@
 
   // ==================== MULTI-CUSTOMER & MULTI-PERIOD STORE ====================
   function normalizeCustomer(cust) {
+    const isVk = cust.profileType === 'vikhong';
     cust.meta = Object.assign({}, Defaults.DEFAULT_META, cust.meta || {});
     if (!cust.meta.cycleStartMonth && cust.meta.billingPeriod) {
       const parts = String(cust.meta.billingPeriod).split('-').map(Number);
       const d = new Date(parts[0] || 2026, (parts[1] || 12) - 2, 1);
       cust.meta.cycleStartMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
     }
-    if (!Array.isArray(cust.tariffItems) || cust.tariffItems.length === 0) {
-      cust.tariffItems = JSON.parse(JSON.stringify(Defaults.DEFAULT_TARIFF_ITEMS));
-      if (cust.rates) Defaults.syncTariffFromRates(cust);
+    if (isVk && ViKhongHistory) {
+      if (!Array.isArray(cust.tariffItems) || cust.tariffItems.length === 0) {
+        cust.tariffItems = JSON.parse(JSON.stringify(ViKhongHistory.VIKHONG_TARIFF_ITEMS));
+      }
+      ViKhongHistory.syncViKhongRatesFromTariff(cust);
+    } else {
+      if (!Array.isArray(cust.tariffItems) || cust.tariffItems.length === 0) {
+        cust.tariffItems = JSON.parse(JSON.stringify(Defaults.DEFAULT_TARIFF_ITEMS));
+        if (cust.rates) Defaults.syncTariffFromRates(cust);
+      }
+      Defaults.syncRatesFromTariff(cust);
     }
-    Defaults.syncRatesFromTariff(cust);
     cust.following = cust.following || { incoming: [], outgoing: [], palletBalanceByPeriod: {} };
     cust.following.incoming = cust.following.incoming || [];
     cust.following.outgoing = cust.following.outgoing || [];
@@ -53,9 +64,9 @@
 
   function loadStore() {
     try {
-      const rawV4 = localStorage.getItem(STORAGE_KEY);
-      if (rawV4) {
-        const parsed = JSON.parse(rawV4);
+      const rawV5 = localStorage.getItem(STORAGE_KEY);
+      if (rawV5) {
+        const parsed = JSON.parse(rawV5);
         if (parsed && Array.isArray(parsed.customers) && parsed.customers.length > 0) {
           parsed.customers = parsed.customers.map(normalizeCustomer);
           if (!parsed.customers.some(c => c.id === parsed.activeCustomerId)) {
@@ -65,25 +76,14 @@
           return parsed;
         }
       }
-      // Auto-upgrade from v3 -> v4: preserve all extra customers the user created,
-      // and populate all 5 imported periods (08–12/2026) into cust_nishi!
-      const rawV3 = localStorage.getItem('konoike_debit_manager_v3');
-      if (rawV3) {
-        const parsed = JSON.parse(rawV3);
+      // Auto-upgrade from v4 -> v5: preserve all existing customers (including Nishi edits),
+      // and automatically add cust_vikhong (with 4 imported periods T09–T12/2026) if missing!
+      const rawV4 = localStorage.getItem('konoike_debit_manager_v4');
+      if (rawV4) {
+        const parsed = JSON.parse(rawV4);
         if (parsed && Array.isArray(parsed.customers) && parsed.customers.length > 0) {
-          const fullNishi = NishiHistory ? NishiHistory.buildFullNishiCustomer(Defaults) : null;
-          if (fullNishi) {
-            const idx = parsed.customers.findIndex(c => c.id === 'cust_nishi');
-            if (idx >= 0) {
-              const existing = parsed.customers[idx];
-              // Preserve custom tariff edits if any, merge all 5 imported periods
-              fullNishi.tariffItems = existing.tariffItems && existing.tariffItems.length ? existing.tariffItems : fullNishi.tariffItems;
-              fullNishi.periods = Object.assign({}, existing.periods || {}, fullNishi.periods);
-              Defaults.syncRatesFromTariff(fullNishi);
-              parsed.customers[idx] = fullNishi;
-            } else {
-              parsed.customers.unshift(fullNishi);
-            }
+          if (ViKhongHistory && !parsed.customers.some(c => c.id === 'cust_vikhong')) {
+            parsed.customers.push(ViKhongHistory.buildViKhongCustomer());
           }
           parsed.customers = parsed.customers.map(normalizeCustomer);
           if (!parsed.customers.some(c => c.id === parsed.activeCustomerId)) {
@@ -94,7 +94,36 @@
           return parsed;
         }
       }
-      // Migrate from v2 / v1 smoothly while loading all 5 Nishi periods
+      // Auto-upgrade from v3 -> v5
+      const rawV3 = localStorage.getItem('konoike_debit_manager_v3');
+      if (rawV3) {
+        const parsed = JSON.parse(rawV3);
+        if (parsed && Array.isArray(parsed.customers) && parsed.customers.length > 0) {
+          const fullNishi = NishiHistory ? NishiHistory.buildFullNishiCustomer(Defaults) : null;
+          if (fullNishi) {
+            const idx = parsed.customers.findIndex(c => c.id === 'cust_nishi');
+            if (idx >= 0) {
+              const existing = parsed.customers[idx];
+              fullNishi.tariffItems = existing.tariffItems && existing.tariffItems.length ? existing.tariffItems : fullNishi.tariffItems;
+              fullNishi.periods = Object.assign({}, existing.periods || {}, fullNishi.periods);
+              Defaults.syncRatesFromTariff(fullNishi);
+              parsed.customers[idx] = fullNishi;
+            } else {
+              parsed.customers.unshift(fullNishi);
+            }
+          }
+          if (ViKhongHistory && !parsed.customers.some(c => c.id === 'cust_vikhong')) {
+            parsed.customers.push(ViKhongHistory.buildViKhongCustomer());
+          }
+          parsed.customers = parsed.customers.map(normalizeCustomer);
+          if (!parsed.customers.some(c => c.id === parsed.activeCustomerId)) {
+            parsed.activeCustomerId = parsed.customers[0].id;
+          }
+          parsed.activeView = parsed.activeView || 'home';
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed)); } catch (_) {}
+          return parsed;
+        }
+      }
       for (const oldKey of ['konoike_debit_manager_v2', 'konoike_debit_manager_v1']) {
         const rawOld = localStorage.getItem(oldKey);
         if (rawOld) {
@@ -132,7 +161,12 @@
       const baseStart = pKey === 'custom' ? (cust.meta.cycleStartMonth || '2026-11') : pKey;
       cust.periods[pKey] = Defaults.createEmptyPeriodBucket(baseStart, cust.meta.exRate);
     }
-    return cust.periods[pKey];
+    const b = cust.periods[pKey];
+    if (!b.nasa) b.nasa = { local: [], incoming: [], outgoing: [] };
+    if (!b.nasa.local) b.nasa.local = [];
+    if (!b.nasa.incoming) b.nasa.incoming = [];
+    if (!b.nasa.outgoing) b.nasa.outgoing = [];
+    return b;
   }
 
   // Returns flat working state for the active customer + active period
@@ -148,7 +182,10 @@
     cust.meta.nishiDebitDate = bucket.nishiDebitDate;
     cust.meta.kctcDebitNo = bucket.kctcDebitNo;
     cust.meta.kctcDebitDate = bucket.kctcDebitDate;
+    cust.meta.nasaDebitNo = bucket.nasaDebitNo || '';
+    cust.meta.nasaDebitDate = bucket.nasaDebitDate || '';
     cust.meta.exRate = bucket.exRate || cust.meta.exRate || 26080;
+    cust.meta.nasaExRate = bucket.nasaExRate || bucket.exRate || cust.meta.exRate || 26080;
 
     return {
       customer: cust,
@@ -159,6 +196,7 @@
       tariffItems: cust.tariffItems,
       following: cust.following,
       kctc: bucket.kctc,
+      nasa: bucket.nasa,
       nishi: bucket.nishi
     };
   }
@@ -167,7 +205,8 @@
   function setMetaField(key, value) {
     const s = getState();
     s.meta[key] = value;
-    if (key === 'nishiDebitNo' || key === 'nishiDebitDate' || key === 'kctcDebitNo' || key === 'kctcDebitDate' || key === 'exRate') {
+    if (key === 'nishiDebitNo' || key === 'nishiDebitDate' || key === 'kctcDebitNo' || key === 'kctcDebitDate' ||
+        key === 'nasaDebitNo' || key === 'nasaDebitDate' || key === 'exRate' || key === 'nasaExRate') {
       s.bucket[key] = value;
     }
   }
@@ -300,24 +339,46 @@
       `[${cust.code}] ${s.meta.customerName} • HĐ ${s.meta.contractNo || '—'} • Chu kỳ ${range.fromVN} → ${range.toVN}`;
 
     // Dynamic tab label & badges
-    const shortName = cust.id === 'cust_nishi' ? 'Nishi' : cust.code;
-    document.getElementById('tabLabelCustomerDebit').textContent = `3. Debit Note ${shortName} (USD)`;
-    document.getElementById('btnQuickExportNishi').textContent = `Xuất Excel Debit ${shortName}`;
-    document.getElementById('btnLoadSample').classList.toggle('hidden', cust.id !== 'cust_nishi');
+    const isVk = cust.profileType === 'vikhong';
+    const shortName = cust.id === 'cust_nishi' ? 'Nishi' : (isVk ? 'Vi Khổng' : cust.code);
+    const tabVendorsEl = document.getElementById('tabLabelVendors');
+    if (tabVendorsEl) tabVendorsEl.textContent = isVk ? '2. NCC: KCTC + NASA (VND)' : '2. Debit KCTC (VND) & Đối chiếu';
+    document.getElementById('tabLabelCustomerDebit').textContent = isVk
+      ? '3. Debit Note Vi Khổng (VND)'
+      : `3. Debit Note ${shortName} (USD)`;
+    document.getElementById('btnQuickExportNishi').textContent = isVk
+      ? 'Xuất Excel Debit Vi Khổng (VND)'
+      : `Xuất Excel Debit ${shortName}`;
+    const btnSample = document.getElementById('btnLoadSample');
+    const showSample = cust.id === 'cust_nishi' || cust.id === 'cust_vikhong';
+    btnSample.classList.toggle('hidden', !showSample);
+    if (cust.id === 'cust_vikhong') {
+      btnSample.textContent = 'Nạp đủ 4 kỳ (09–12/2026)';
+      btnSample.title = 'Nạp lại đầy đủ 4 kỳ Vi Khổng (T09–T12/2026) từ toàn bộ file KCTC, NASA & Vi Khổng';
+    } else if (cust.id === 'cust_nishi') {
+      btnSample.textContent = 'Nạp đủ 5 kỳ (08–12/2026)';
+      btnSample.title = 'Nạp lại đầy đủ 5 kỳ (08–12/2026) từ toàn bộ file Debit KCTC & Nishi';
+    }
 
     const folPeriodCount = s.following.outgoing.filter(r => Calc.isDateInPeriod(r.dateOut, s.meta)).length;
     document.getElementById('badgeFollowing').textContent = folPeriodCount;
-    document.getElementById('badgeKctc').textContent = s.kctc.outgoing.length;
+    document.getElementById('badgeKctc').textContent = isVk
+      ? (s.kctc.outgoing.length + ((s.nasa && s.nasa.outgoing) ? s.nasa.outgoing.length : 0))
+      : s.kctc.outgoing.length;
     document.getElementById('badgeNishi').textContent = s.nishi.outgoing.length;
 
-    const recon = Calc.reconcileFollowingAndKctc(s);
-    const diffCount = recon.stats.error + recon.stats.warn;
     const badgeDiff = document.getElementById('badgeDiff');
-    if (diffCount > 0) {
-      badgeDiff.textContent = `${diffCount} lệch`;
-      badgeDiff.classList.remove('hidden');
-    } else {
+    if (isVk) {
       badgeDiff.classList.add('hidden');
+    } else {
+      const recon = Calc.reconcileFollowingAndKctc(s);
+      const diffCount = recon.stats.error + recon.stats.warn;
+      if (diffCount > 0) {
+        badgeDiff.textContent = `${diffCount} lệch`;
+        badgeDiff.classList.remove('hidden');
+      } else {
+        badgeDiff.classList.add('hidden');
+      }
     }
 
     document.querySelectorAll('#mainTabs .main-tab').forEach(btn => {
@@ -329,7 +390,11 @@
     const activeCycle = s.meta.periodMode === 'custom' ? 'custom' : s.meta.cycleStartMonth;
     const chipsHtml = summaries.map(p => {
       const isAct = p.cycleStart === activeCycle;
-      const metaTag = p.nishiUsd > 0 ? ` • $${Calc.fmtUSD(p.nishiUsd, 0)}` : (p.folOutDoneCount > 0 ? ` • ${p.folOutDoneCount} xuất` : (p.folInCount > 0 ? ` • ${p.folInCount} nhập` : ''));
+      let metaTag = '';
+      if (isVk && p.clientVnd > 0) metaTag = ` • ${(p.clientVnd / 1e6).toFixed(1)}tr ₫`;
+      else if (!isVk && p.nishiUsd > 0) metaTag = ` • $${Calc.fmtUSD(p.nishiUsd, 0)}`;
+      else if (p.folOutDoneCount > 0) metaTag = ` • ${p.folOutDoneCount} xuất`;
+      else if (p.folInCount > 0) metaTag = ` • ${p.folInCount} nhập`;
       return `
         <button class="period-chip ${isAct ? 'active' : ''}" data-quick-period="${p.cycleStart}" title="Chu kỳ ${p.range.fromVN} → ${p.range.toVN}">
           ${p.hasAnyData ? '<span class="period-dot"></span>' : ''}
@@ -465,27 +530,26 @@
 
   function renderHomeView() {
     let totalRevUsd = 0;
-    let totalCostUsd = 0;
+    let totalRevVnd = 0;
     let totalPeriodsWithData = 0;
 
     const cardViews = store.customers.map(cust => {
       const summaries = Calc.getCustomerPeriodSummaries(cust).filter(p => p.hasAnyData);
       totalPeriodsWithData += summaries.length;
       const latest = summaries[summaries.length - 1] || null;
-      const rev = latest ? latest.nishiUsd : 0;
-      const cost = latest ? latest.kctcUsd : 0;
-      totalRevUsd += rev;
-      totalCostUsd += cost;
-      return { cust, summaries, latest };
+      const isVk = cust.profileType === 'vikhong';
+      if (latest) {
+        if (isVk) totalRevVnd += latest.clientVnd || 0;
+        else totalRevUsd += latest.nishiUsd || 0;
+      }
+      return { cust, isVk, summaries, latest };
     });
-
-    const totalProfitEst = Calc.round(totalRevUsd - totalCostUsd, 2);
 
     return `
       <div class="home-hero">
         <div>
           <h1>Trang chủ — Quản lý Hồ sơ Khách hàng (KONOIKE VINA)</h1>
-          <p>Mỗi khách hàng có hồ sơ Following, Debit KCTC, Debit Note, Bảng giá và lịch sử các kỳ (26 → 25) hoàn toàn tách biệt.</p>
+          <p>Mỗi khách hàng có hồ sơ Following, Debit Nhà cung cấp (KCTC / NASA), Debit Note, Bảng giá và lịch sử các kỳ (26 → 25) hoàn toàn tách biệt.</p>
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
           <button class="btn btn-success" id="btnHomeAddCustomer">+ Thêm khách hàng mới</button>
@@ -496,7 +560,7 @@
         <div class="kpi-card">
           <span class="kpi-label">Tổng số khách hàng</span>
           <span class="kpi-value">${store.customers.length} khách</span>
-          <span class="kpi-sub">Đang lưu trữ độc lập trên trình duyệt</span>
+          <span class="kpi-sub">Nishi (USD • 1 NCC) &amp; Vi Khổng (VND • 2 NCC)</span>
         </div>
         <div class="kpi-card sky">
           <span class="kpi-label">Tổng số kỳ đã lưu dữ liệu</span>
@@ -504,24 +568,25 @@
           <span class="kpi-sub">Theo chu kỳ 26 tháng trước → 25 tháng này</span>
         </div>
         <div class="kpi-card green">
-          <span class="kpi-label">Doanh thu kỳ mới nhất (Gồm VAT)</span>
+          <span class="kpi-label">Doanh thu kỳ gần nhất (Khách USD)</span>
           <span class="kpi-value">\$${Calc.fmtUSD(totalRevUsd)}</span>
-          <span class="kpi-sub">Tổng hợp từ các khách hàng</span>
+          <span class="kpi-sub">Gồm VAT 8% (VD: Nishi Tokyo)</span>
         </div>
-        <div class="kpi-card ${totalProfitEst >= 0 ? 'green' : 'rose'}">
-          <span class="kpi-label">Chênh lệch Thu − KCTC (Kỳ mới nhất)</span>
-          <span class="kpi-value" style="color:${totalProfitEst >= 0 ? 'var(--emerald-600)' : 'var(--rose-600)'}">${totalProfitEst >= 0 ? '+' : ''}\$${Calc.fmtUSD(totalProfitEst)}</span>
-          <span class="kpi-sub">Chi phí KCTC quy đổi: \$${Calc.fmtUSD(totalCostUsd)}</span>
+        <div class="kpi-card amber">
+          <span class="kpi-label">Doanh thu kỳ gần nhất (Khách VND)</span>
+          <span class="kpi-value">${Calc.fmtVND(totalRevVnd)} ₫</span>
+          <span class="kpi-sub">Gồm VAT 8% (VD: Vi Khổng — KCTC + NASA)</span>
         </div>
       </div>
 
       <div class="customer-grid">
-        ${cardViews.map(({ cust, summaries, latest }) => `
+        ${cardViews.map(({ cust, isVk, summaries, latest }) => `
           <div class="customer-card">
             <div class="customer-card-top" style="border-top-color:${esc(cust.color || '#1f4e78')}">
               <div style="flex:1;min-width:0">
-                <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px">
                   <span class="customer-code-badge" style="background:${esc(cust.color || '#1f4e78')}">${esc(cust.code)}</span>
+                  ${isVk ? `<span class="badge badge-ok">2 NCC: KCTC + NASA</span><span class="badge badge-info">Thu VND</span>` : `<span class="badge badge-muted">Thu USD</span>`}
                   <span class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(cust.meta.contractNo || 'Chưa ghi HĐ')}</span>
                 </div>
                 <div style="font-size:15.5px;font-weight:800;color:var(--navy-950);line-height:1.25">${esc(cust.meta.customerName)}</div>
@@ -537,7 +602,9 @@
                 </div>
                 <div class="customer-stat-cell">
                   <span>Debit kỳ gần nhất</span>
-                  <strong style="color:var(--navy-700)">${latest && latest.nishiUsd > 0 ? '$' + Calc.fmtUSD(latest.nishiUsd) : '—'}</strong>
+                  <strong style="color:${isVk ? '#059669' : 'var(--navy-700)'}">
+                    ${latest ? (isVk ? (latest.clientVnd > 0 ? Calc.fmtVND(latest.clientVnd) + ' ₫' : '—') : (latest.nishiUsd > 0 ? '$' + Calc.fmtUSD(latest.nishiUsd) : '—')) : '—'}
+                  </strong>
                 </div>
                 <div class="customer-stat-cell">
                   <span>Số kỳ có data</span>
@@ -574,7 +641,7 @@
         <div class="customer-card-add" id="cardHomeAddCustomer">
           <div class="customer-card-add-icon">+</div>
           <div style="font-size:15px;font-weight:700">Thêm khách hàng mới</div>
-          <div class="muted">Tạo không gian Following, Debit KCTC &amp; Debit Note riêng (có thể sao chép bảng giá từ Nishi)</div>
+          <div class="muted">Tạo không gian Following, Debit NCC &amp; Debit Note riêng (có thể sao chép bảng giá có sẵn)</div>
         </div>
       </div>
     `;
@@ -1034,7 +1101,10 @@
         </div>
         <div class="import-strip-actions">
           <button class="btn btn-primary btn-sm" id="btnImportFollowing">Import file Following</button>
-          <button class="btn btn-success btn-sm" id="btnFollowingToNishi">⚡ Chuyển sang Debit (nhập CBM)</button>
+          ${state.customer.profileType === 'vikhong'
+            ? `<button class="btn btn-success btn-sm" id="btnFollowingToNishi">→ Xem 2 NCC (KCTC + NASA)</button>`
+            : `<button class="btn btn-success btn-sm" id="btnFollowingToNishi">⚡ Chuyển sang Debit (nhập CBM)</button>`
+          }
           <button class="btn btn-outline btn-sm" id="btnExportFollowing">Xuất Excel Following</button>
           ${ui.followingSub !== 'periods' ? `<button class="btn btn-accent btn-sm" id="btnAddFollowingRow">+ Thêm dòng ${ui.followingSub === 'out' ? 'Xuất' : 'Nhập'}</button>` : ''}
         </div>
@@ -1229,10 +1299,11 @@
     } else {
       // Multi-Period Overview & Comparison Table!
       const rows = periodSummaries;
+      const isVk = state.customer.profileType === 'vikhong';
       html += `
         <div class="card-body">
           <div class="alert-banner info">
-            <span>Mỗi kỳ chốt (<strong>26 tháng trước → 25 tháng này</strong>) được lưu trữ độc lập dữ liệu Debit KCTC &amp; Debit Khách. Bạn có thể chọn bất kỳ kỳ cũ nào ở danh sách trên để nhập/import thêm mà không ảnh hưởng các kỳ khác!</span>
+            <span>Mỗi kỳ chốt (<strong>26 tháng trước → 25 tháng này</strong>) được lưu trữ độc lập. Bạn có thể chọn bất kỳ kỳ nào để nhập/import thêm mà không ảnh hưởng các kỳ khác!</span>
           </div>
           <div class="table-wrap no-max-h">
             <table class="data-table">
@@ -1241,13 +1312,11 @@
                   <th>Kỳ</th>
                   <th>Chu kỳ (26 → 25)</th>
                   <th class="th-num">Lô nhập</th>
-                  <th class="th-num">Kg nhập</th>
-                  <th class="th-num">Lô xuất Done</th>
-                  <th class="th-num">Kg xuất Done</th>
-                  <th class="th-num">Pending</th>
-                  <th class="th-num th-kctc">Debit KCTC (VND)</th>
-                  <th class="th-num">Debit ${esc(state.customer.code)} (USD)</th>
-                  <th class="th-num th-fee">Lãi trước VAT (USD)</th>
+                  <th class="th-num">Lô xuất</th>
+                  <th class="th-num th-kctc">KCTC (VND)</th>
+                  ${isVk ? `<th class="th-num" style="background:#0369a1">NASA (VND)</th>` : `<th class="th-num">Pending</th>`}
+                  <th class="th-num">${isVk ? 'Debit Vi Khổng (VND)' : `Debit ${esc(state.customer.code)} (USD)`}</th>
+                  <th class="th-num th-fee">${isVk ? 'Lãi trước VAT (VND)' : 'Lãi trước VAT (USD)'}</th>
                   <th class="th-center">Mở kỳ</th>
                 </tr>
               </thead>
@@ -1262,16 +1331,26 @@
                       </td>
                       <td style="white-space:nowrap">${p.range.fromVN} → ${p.range.toVN}</td>
                       <td class="td-num">${p.folInCount || '—'}</td>
-                      <td class="td-num">${p.folInKg ? Calc.fmtNum(p.folInKg) : '—'}</td>
                       <td class="td-num fw-bold">${p.folOutDoneCount || '—'}</td>
-                      <td class="td-num">${p.folOutDoneKg ? Calc.fmtNum(p.folOutDoneKg) : '—'}</td>
-                      <td class="td-num">${p.folOutPendingCount ? `<span class="badge badge-warn">${p.folOutPendingCount}</span>` : '—'}</td>
-                      <td class="td-num">${p.kctcVnd > 0 ? Calc.fmtVND(p.kctcVnd) + ' ₫' : '<span class="muted">Chưa nhập</span>'}</td>
-                      <td class="td-num fw-bold" style="color:var(--navy-700)">${p.nishiUsd > 0 ? '$' + Calc.fmtUSD(p.nishiUsd) : '<span class="muted">Chưa lập</span>'}</td>
+                      <td class="td-num">${p.kctcVnd > 0 ? Calc.fmtVND(p.kctcVnd) + ' ₫' : '<span class="muted">Chưa có</span>'}</td>
+                      ${isVk
+                        ? `<td class="td-num">${p.nasaVnd > 0 ? Calc.fmtVND(p.nasaVnd) + ' ₫' : '<span class="muted">Chưa có</span>'}</td>`
+                        : `<td class="td-num">${p.folOutPendingCount ? `<span class="badge badge-warn">${p.folOutPendingCount}</span>` : '—'}</td>`
+                      }
+                      <td class="td-num fw-bold" style="color:${isVk ? '#065f46' : 'var(--navy-700)'}">
+                        ${isVk
+                          ? (p.clientVnd > 0 ? Calc.fmtVND(p.clientVnd) + ' ₫' : '<span class="muted">Chưa lập</span>')
+                          : (p.nishiUsd > 0 ? '$' + Calc.fmtUSD(p.nishiUsd) : '<span class="muted">Chưa lập</span>')
+                        }
+                      </td>
                       <td class="td-num">
-                        ${p.profitPreVatUsd !== null
-                          ? `<span class="${p.profitPreVatUsd >= 0 ? 'profit-positive' : 'profit-negative'}">${p.profitPreVatUsd >= 0 ? '+' : ''}\$${Calc.fmtUSD(p.profitPreVatUsd)}</span>`
-                          : '<span class="muted">—</span>'
+                        ${isVk
+                          ? (p.profitPreVatVnd !== null
+                            ? `<span class="${p.profitPreVatVnd >= 0 ? 'profit-positive' : 'profit-negative'}">${p.profitPreVatVnd >= 0 ? '+' : ''}${Calc.fmtVND(p.profitPreVatVnd)} ₫</span>`
+                            : '<span class="muted">—</span>')
+                          : (p.profitPreVatUsd !== null
+                            ? `<span class="${p.profitPreVatUsd >= 0 ? 'profit-positive' : 'profit-negative'}">${p.profitPreVatUsd >= 0 ? '+' : ''}\$${Calc.fmtUSD(p.profitPreVatUsd)}</span>`
+                            : '<span class="muted">—</span>')
                         }
                       </td>
                       <td class="td-center">
@@ -2075,12 +2154,16 @@
       bindHomeEvents();
       return;
     }
+    const isVk = getActiveCustomer().profileType === 'vikhong';
     if (ui.mainTab === 'following') root.innerHTML = renderFollowingTab();
-    else if (ui.mainTab === 'kctc') root.innerHTML = renderKctcTab();
-    else if (ui.mainTab === 'nishi') root.innerHTML = renderNishiTab();
-    else if (ui.mainTab === 'tariff') root.innerHTML = renderTariffTab();
+    else if (ui.mainTab === 'kctc') root.innerHTML = (isVk && ViKhongUI) ? ViKhongUI.renderVendorsTab(getState(), ui) : renderKctcTab();
+    else if (ui.mainTab === 'nishi') root.innerHTML = (isVk && ViKhongUI) ? ViKhongUI.renderClientTab(getState(), ui) : renderNishiTab();
+    else if (ui.mainTab === 'tariff') root.innerHTML = (isVk && ViKhongUI) ? ViKhongUI.renderTariffTab(getState(), ui) : renderTariffTab();
 
     bindDynamicEvents();
+    if (isVk && ViKhongUI) {
+      ViKhongUI.bindEvents(root, { state: getState(), ui, saveStore, render, toast, setMetaField });
+    }
   }
 
   function bindHomeEvents() {
@@ -2235,7 +2318,15 @@
     if (nishiSearch) nishiSearch.oninput = (e) => { const pos = e.target.selectionStart; ui.nishiSearch = e.target.value; render(); restoreSearchFocus('nishiSearchInput', pos); };
 
     byId('btnImportFollowing', () => document.getElementById('fileFollowing').click());
-    byId('btnFollowingToNishi', openFollowingToNishiModal);
+    byId('btnFollowingToNishi', () => {
+      if (state.customer.profileType === 'vikhong') {
+        ui.mainTab = 'kctc';
+        ui.vkVendorSub = 'overview';
+        render();
+      } else {
+        openFollowingToNishiModal();
+      }
+    });
     byId('btnNishiFromFollowing', openFollowingToNishiModal);
     byId('btnQuickCbm', openQuickCbmModal);
     byId('btnExportFollowing', async () => { try { await Exporter.exportFollowingExcel(getState()); toast('Đã xuất Excel Following.', 'success'); } catch (err) { toast(err.message, 'error'); } });
@@ -2547,6 +2638,7 @@
   // ==================== FILE UPLOAD DISPATCHER ====================
   async function handleFileUpload(kind, file) {
     const state = getState();
+    const isVk = state.customer.profileType === 'vikhong';
     try {
       if (kind === 'following') {
         const res = await Importer.importFollowingFile(file);
@@ -2558,24 +2650,55 @@
         }
         saveStore(); render(); toast(res.summary, 'success');
       } else if (kind === 'kctc') {
-        const res = await Importer.importKctcFile(file, state.rates);
-        if (res.exRate) setMetaField('exRate', res.exRate);
-        if (res.kctcDebitNo) setMetaField('kctcDebitNo', res.kctcDebitNo);
-        if (res.kctcDebitDate) setMetaField('kctcDebitDate', res.kctcDebitDate);
-        state.kctc.incoming = res.incoming;
-        state.kctc.outgoing = res.outgoing;
-        state.kctc.peWrappingRolls = res.peWrappingRolls;
-        state.kctc.storage = Object.assign({}, state.kctc.storage, res.storage);
-        saveStore(); ui.mainTab = 'kctc'; ui.kctcSub = 'reconcile'; render(); toast(res.summary, 'success');
+        if (isVk) {
+          const res = await Importer.importViKhongKctcFile(file);
+          if (res.exRate) setMetaField('exRate', res.exRate);
+          if (res.kctcDebitNo) setMetaField('kctcDebitNo', res.kctcDebitNo);
+          if (res.kctcDebitDate) setMetaField('kctcDebitDate', res.kctcDebitDate);
+          state.kctc.incoming = res.incoming;
+          state.kctc.outgoing = res.outgoing;
+          state.kctc.storage = Object.assign({}, state.kctc.storage, res.storage);
+          saveStore(); ui.mainTab = 'kctc'; ui.vkVendorSub = 'kctc_out'; render(); toast(res.summary, 'success');
+        } else {
+          const res = await Importer.importKctcFile(file, state.rates);
+          if (res.exRate) setMetaField('exRate', res.exRate);
+          if (res.kctcDebitNo) setMetaField('kctcDebitNo', res.kctcDebitNo);
+          if (res.kctcDebitDate) setMetaField('kctcDebitDate', res.kctcDebitDate);
+          state.kctc.incoming = res.incoming;
+          state.kctc.outgoing = res.outgoing;
+          state.kctc.peWrappingRolls = res.peWrappingRolls;
+          state.kctc.storage = Object.assign({}, state.kctc.storage, res.storage);
+          saveStore(); ui.mainTab = 'kctc'; ui.kctcSub = 'reconcile'; render(); toast(res.summary, 'success');
+        }
+      } else if (kind === 'nasa') {
+        const res = await Importer.importViKhongNasaFile(file);
+        if (res.nasaExRate) setMetaField('nasaExRate', res.nasaExRate);
+        if (res.nasaDebitNo) setMetaField('nasaDebitNo', res.nasaDebitNo);
+        if (res.nasaDebitDate) setMetaField('nasaDebitDate', res.nasaDebitDate);
+        state.nasa.local = res.local;
+        state.nasa.incoming = res.incoming;
+        state.nasa.outgoing = res.outgoing;
+        saveStore(); ui.mainTab = 'kctc'; ui.vkVendorSub = 'nasa_out'; render(); toast(res.summary, 'success');
       } else if (kind === 'nishi') {
-        const res = await Importer.importNishiFile(file, state.rates);
-        if (res.nishiDebitNo) setMetaField('nishiDebitNo', res.nishiDebitNo);
-        if (res.nishiDebitDate) setMetaField('nishiDebitDate', res.nishiDebitDate);
-        if (res.exRate) setMetaField('exRate', res.exRate);
-        state.nishi.incoming = res.incoming;
-        state.nishi.outgoing = res.outgoing;
-        if (res.storage.openingBalance) state.nishi.storage.openingBalance = res.storage.openingBalance;
-        saveStore(); ui.mainTab = 'nishi'; ui.nishiSub = 'out'; render(); toast(res.summary, 'success');
+        if (isVk) {
+          const res = await Importer.importViKhongDebitFile(file);
+          if (res.nishiDebitNo) setMetaField('nishiDebitNo', res.nishiDebitNo);
+          if (res.nishiDebitDate) setMetaField('nishiDebitDate', res.nishiDebitDate);
+          if (res.exRate) setMetaField('exRate', res.exRate);
+          state.nishi.incoming = res.incoming;
+          state.nishi.outgoing = res.outgoing;
+          state.nishi.storage = Object.assign({}, state.nishi.storage, res.storage);
+          saveStore(); ui.mainTab = 'nishi'; ui.nishiSub = 'out'; render(); toast(res.summary, 'success');
+        } else {
+          const res = await Importer.importNishiFile(file, state.rates);
+          if (res.nishiDebitNo) setMetaField('nishiDebitNo', res.nishiDebitNo);
+          if (res.nishiDebitDate) setMetaField('nishiDebitDate', res.nishiDebitDate);
+          if (res.exRate) setMetaField('exRate', res.exRate);
+          state.nishi.incoming = res.incoming;
+          state.nishi.outgoing = res.outgoing;
+          if (res.storage.openingBalance) state.nishi.storage.openingBalance = res.storage.openingBalance;
+          saveStore(); ui.mainTab = 'nishi'; ui.nishiSub = 'out'; render(); toast(res.summary, 'success');
+        }
       } else if (kind === 'tariff') {
         const res = await Importer.importTariffFile(file, state.tariffItems);
         openTariffImportPreview(res);
@@ -2614,11 +2737,31 @@
     document.getElementById('globalExRate').onchange = (e) => { setMetaField('exRate', Calc.num(e.target.value) || 26080); saveStore(); render(); };
 
     document.getElementById('btnQuickExportNishi').onclick = async () => {
-      try { await Exporter.exportNishiDebitNote(getState()); toast('Đã xuất file Debit Note chuẩn Konoike (5 sheet có công thức)!', 'success'); }
-      catch (err) { toast(err.message, 'error'); }
+      try {
+        const s = getState();
+        if (s.customer.profileType === 'vikhong') {
+          await Exporter.exportViKhongDebitNote(s);
+          toast('Đã xuất file Debit Note Vi Khổng (5 sheet VND có công thức)!', 'success');
+        } else {
+          await Exporter.exportNishiDebitNote(s);
+          toast('Đã xuất file Debit Note chuẩn Konoike (5 sheet có công thức)!', 'success');
+        }
+      } catch (err) { toast(err.message, 'error'); }
     };
 
     document.getElementById('btnLoadSample').onclick = () => {
+      const activeCust = getActiveCustomer();
+      if (activeCust.id === 'cust_vikhong' && ViKhongHistory) {
+        if (!confirm('Nạp lại toàn bộ dữ liệu 4 kỳ (T09/2026 → T12/2026) từ các file KCTC, NASA & Vi Khổng?')) return;
+        const vkCust = normalizeCustomer(ViKhongHistory.buildViKhongCustomer());
+        const idx = store.customers.findIndex(c => c.id === 'cust_vikhong');
+        if (idx >= 0) store.customers[idx] = vkCust;
+        else store.customers.push(vkCust);
+        store.activeCustomerId = 'cust_vikhong';
+        saveStore(); render();
+        toast('Đã nạp đầy đủ 4 kỳ (T09/2026 → T12/2026) cho VI KHỔNG!', 'success');
+        return;
+      }
       if (!confirm('Nạp lại toàn bộ dữ liệu 5 kỳ (08/2026 → 12/2026) từ các file Debit KCTC & Nishi?')) return;
       const sampleCust = NishiHistory
         ? NishiHistory.buildFullNishiCustomer(Defaults)
@@ -2673,6 +2816,7 @@
 
     document.getElementById('fileFollowing').onchange = (e) => { if (e.target.files[0]) handleFileUpload('following', e.target.files[0]); e.target.value = ''; };
     document.getElementById('fileKctc').onchange = (e) => { if (e.target.files[0]) handleFileUpload('kctc', e.target.files[0]); e.target.value = ''; };
+    document.getElementById('fileNasa').onchange = (e) => { if (e.target.files[0]) handleFileUpload('nasa', e.target.files[0]); e.target.value = ''; };
     document.getElementById('fileNishi').onchange = (e) => { if (e.target.files[0]) handleFileUpload('nishi', e.target.files[0]); e.target.value = ''; };
     document.getElementById('fileTariff').onchange = (e) => { if (e.target.files[0]) handleFileUpload('tariff', e.target.files[0]); e.target.value = ''; };
   }

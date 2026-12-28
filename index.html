@@ -66,7 +66,7 @@
         <span class="tab-badge" id="badgeFollowing">0</span>
       </button>
       <button class="main-tab" data-tab="kctc">
-        <span>2. Debit KCTC (VND) &amp; Đối chiếu</span>
+        <span id="tabLabelVendors">2. Debit KCTC (VND) &amp; Đối chiếu</span>
         <span class="tab-badge" id="badgeKctc">0</span>
         <span class="tab-badge warn hidden" id="badgeDiff">0 lệch</span>
       </button>
@@ -95,6 +95,7 @@
   <!-- Hidden File Inputs for Excel Uploads -->
   <input type="file" id="fileFollowing" accept=".xlsx,.xls,.xlsm" class="hidden" />
   <input type="file" id="fileKctc" accept=".xlsx,.xls,.xlsm" class="hidden" />
+  <input type="file" id="fileNasa" accept=".xlsx,.xls,.xlsm" class="hidden" />
   <input type="file" id="fileNishi" accept=".xlsx,.xls,.xlsm" class="hidden" />
   <input type="file" id="fileTariff" accept=".xlsx,.xls,.xlsm" class="hidden" />
 
@@ -111,10 +112,12 @@
 
   <!-- Application Scripts -->
   <script src="js/nishi-history.js"></script>
+  <script src="js/vikhong-history.js"></script>
   <script src="js/defaults.js"></script>
   <script src="js/calculator.js"></script>
   <script src="js/excel-import.js"></script>
   <script src="js/excel-export.js"></script>
+  <script src="js/vikhong-ui.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

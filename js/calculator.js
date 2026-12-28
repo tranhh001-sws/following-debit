@@ -677,6 +677,7 @@
     });
 
     const list = [];
+    const isVk = customer.profileType === 'vikhong';
     Array.from(keys).filter(k => /^\d{4}-\d{2}$/.test(k)).sort().forEach(cycleStart => {
       const range = getPeriodRange({ periodMode: 'cycle', cycleStartMonth: cycleStart });
       const folIn = (customer.following.incoming || []).filter(r => r.dateIn >= range.fromISO && r.dateIn <= range.toISO);
@@ -685,8 +686,9 @@
       const folOutPending = folOut.filter(r => String(r.status || '').toLowerCase() === 'pending');
 
       const bucket = (customer.periods && customer.periods[cycleStart]) || null;
-      let kctcVnd = 0, kctcUsd = 0, nishiUsd = 0, nishiPreVat = 0, kctcPreVatUsd = 0;
-      let kctcOutCount = 0, nishiOutCount = 0;
+      let kctcVnd = 0, kctcUsd = 0, nasaVnd = 0, nishiUsd = 0, nishiPreVat = 0, kctcPreVatUsd = 0;
+      let clientVnd = 0, clientPreVatVnd = 0, vendorTotalVnd = 0, vendorPreVatVnd = 0;
+      let kctcOutCount = 0, nasaOutCount = 0, nishiOutCount = 0;
 
       if (bucket) {
         const tempState = {
@@ -694,53 +696,585 @@
             periodMode: 'cycle',
             cycleStartMonth: cycleStart,
             billingPeriod: range.billingKey,
-            exRate: bucket.exRate || customer.meta.exRate
+            exRate: bucket.exRate || customer.meta.exRate,
+            nasaExRate: bucket.nasaExRate || bucket.exRate || customer.meta.nasaExRate || customer.meta.exRate
           }),
           rates: customer.rates,
           tariffItems: customer.tariffItems,
           following: customer.following,
-          kctc: bucket.kctc,
-          nishi: bucket.nishi
+          kctc: bucket.kctc || { incoming: [], outgoing: [], storage: {} },
+          nasa: bucket.nasa || { local: [], incoming: [], outgoing: [] },
+          nishi: bucket.nishi || { incoming: [], outgoing: [], storage: {} }
         };
-        kctcOutCount = (bucket.kctc.outgoing || []).length;
-        nishiOutCount = (bucket.nishi.outgoing || []).length;
-        const hasKctcData = kctcOutCount > 0 || (bucket.kctc.incoming || []).length > 0;
-        const hasNishiData = nishiOutCount > 0 || (bucket.nishi.incoming || []).length > 0;
-        if (hasKctcData) {
-          const ks = calcKctcSummary(tempState);
-          kctcVnd = ks.grandTotal;
-          kctcUsd = ks.usd.grandTotal;
-          kctcPreVatUsd = ks.usd.preVat;
-        }
-        if (hasNishiData) {
-          const ns = calcNishiSummary(tempState);
-          nishiUsd = ns.grandTotal;
-          nishiPreVat = ns.preVat;
+        kctcOutCount = (tempState.kctc.outgoing || []).length;
+        nasaOutCount = (tempState.nasa.outgoing || []).length;
+        nishiOutCount = (tempState.nishi.outgoing || []).length;
+
+        if (isVk) {
+          const hasKctc = kctcOutCount > 0 || (tempState.kctc.incoming || []).length > 0 || (tempState.kctc.storage && tempState.kctc.storage.overrideUsd > 0);
+          const hasNasa = nasaOutCount > 0 || (tempState.nasa.incoming || []).length > 0 || (tempState.nasa.local || []).length > 0;
+          const hasClient = nishiOutCount > 0 || (tempState.nishi.incoming || []).length > 0 || (tempState.nishi.storage && tempState.nishi.storage.overrideUsd > 0);
+          let kPre = 0, nPre = 0;
+          if (hasKctc) {
+            const ks = calcVkKctcSummary(tempState);
+            kctcVnd = ks.grandTotal;
+            kPre = ks.preVat;
+          }
+          if (hasNasa) {
+            const ns = calcVkNasaSummary(tempState);
+            nasaVnd = ns.grandTotal;
+            nPre = ns.preVat;
+          }
+          vendorTotalVnd = kctcVnd + nasaVnd;
+          vendorPreVatVnd = kPre + nPre;
+          if (hasClient) {
+            const cs = calcVkClientSummary(tempState);
+            clientVnd = cs.grandTotal;
+            clientPreVatVnd = cs.preVat;
+          }
+        } else {
+          const hasKctcData = kctcOutCount > 0 || (tempState.kctc.incoming || []).length > 0;
+          const hasNishiData = nishiOutCount > 0 || (tempState.nishi.incoming || []).length > 0;
+          if (hasKctcData) {
+            const ks = calcKctcSummary(tempState);
+            kctcVnd = ks.grandTotal;
+            kctcUsd = ks.usd.grandTotal;
+            kctcPreVatUsd = ks.usd.preVat;
+          }
+          if (hasNishiData) {
+            const ns = calcNishiSummary(tempState);
+            nishiUsd = ns.grandTotal;
+            nishiPreVat = ns.preVat;
+          }
         }
       }
 
-      const hasAnyData = folIn.length > 0 || folOut.length > 0 || kctcOutCount > 0 || nishiOutCount > 0;
+      const hasAnyData = folIn.length > 0 || folOut.length > 0 || kctcOutCount > 0 || nasaOutCount > 0 || nishiOutCount > 0;
       list.push({
         cycleStart,
         range,
+        currency: isVk ? 'VND' : 'USD',
         folInCount: folIn.length,
         folInKg: folIn.reduce((s, r) => s + num(r.kgs), 0),
         folOutDoneCount: folOutDone.length,
         folOutDoneKg: folOutDone.reduce((s, r) => s + num(r.gw), 0),
         folOutPendingCount: folOutPending.length,
         kctcOutCount,
+        nasaOutCount,
         kctcVnd,
         kctcUsd,
+        nasaVnd,
+        vendorTotalVnd,
+        clientVnd,
+        clientPreVatVnd,
         nishiOutCount,
         nishiUsd,
         nishiPreVat,
-        profitPreVatUsd: (nishiPreVat > 0 && kctcPreVatUsd > 0) ? round(nishiPreVat - kctcPreVatUsd, 2) : null,
+        profitPreVatUsd: (!isVk && nishiPreVat > 0 && kctcPreVatUsd > 0) ? round(nishiPreVat - kctcPreVatUsd, 2) : null,
+        profitPreVatVnd: (isVk && clientPreVatVnd > 0 && vendorPreVatVnd > 0) ? round(clientPreVatVnd - vendorPreVatVnd, 0) : null,
         debitNo: bucket ? bucket.nishiDebitNo : '',
         hasAnyData
       });
     });
 
     return list;
+  }
+
+  // ==================== VI KHỔNG 2-VENDOR CALCULATIONS (KCTC + NASA -> KONOIKE VND) ====================
+
+  function calcVkKctcIncomingRow(row, rates, exRate) {
+    const r = (rates && rates.kctc) || {};
+    const ex = num(exRate) || 26080;
+    const c20 = num(row.cont20), c40 = num(row.cont40);
+    const unloading = ((c20 > 0 || c40 > 0)
+      ? (c20 * (r.inUnload20 || 50) + c40 * (r.inUnload40 || 70))
+      : num(row.cbm) * (r.inUnloadLcl || 2.5)) * ex;
+    const stevedoring = row.hasStevedoring ? num(row.ton) * (r.inStevedoring || 2.5) * ex : 0;
+    const peWrap = num(row.pePallet) * (r.inPeWrap || 2) * ex;
+    const totalRaw = unloading + stevedoring + peWrap;
+    return {
+      unloading: round(unloading, 0),
+      stevedoring: round(stevedoring, 0),
+      peWrap: round(peWrap, 0),
+      totalRaw,
+      total: round(totalRaw, 0)
+    };
+  }
+
+  function calcVkKctcOutgoingRow(row, rates, exRate) {
+    const r = (rates && rates.kctc) || {};
+    const ex = num(exRate) || 26080;
+    const packPl = num(row.packPallet);
+    const pl = num(row.pallet);
+    const extraPl = Math.max(0, packPl - pl);
+    const packaging = packPl * (r.outPackaging || 4.6) * ex;
+    const sorting = num(row.sku) * (r.outSorting || 1) * ex;
+    const liftOn = num(row.cbm) * (r.outLiftOnCbm || 2.5) * ex;
+    const palletCharge = extraPl * (r.outPalletCharge || 7) * ex;
+    const stevedoring = row.hasStevedoring ? num(row.ton) * (r.outStevedoring || 2.5) * ex : 0;
+    const extVnd = num(row.extVnd);
+    const serviceVnd = num(row.serviceVnd);
+    const totalRaw = packaging + sorting + liftOn + palletCharge + stevedoring + extVnd + serviceVnd;
+    return {
+      extraPl,
+      packagingRaw: packaging,
+      sortingRaw: sorting,
+      liftOnRaw: liftOn,
+      palletChargeRaw: palletCharge,
+      stevedoringRaw: stevedoring,
+      packaging: round(packaging, 0),
+      sorting: round(sorting, 0),
+      liftOn: round(liftOn, 0),
+      palletCharge: round(palletCharge, 0),
+      stevedoring: round(stevedoring, 0),
+      extVnd: round(extVnd, 0),
+      serviceVnd: round(serviceVnd, 0),
+      totalRaw,
+      total: round(totalRaw, 0)
+    };
+  }
+
+  function calcVkKctcSummary(state) {
+    const ex = num(state.meta.exRate) || 26080;
+    const vatPct = num(state.meta.vatRate);
+    const r = (state.rates && state.rates.kctc) || {};
+    const kObj = state.kctc || { incoming: [], outgoing: [], storage: {} };
+
+    let inRaw = 0;
+    (kObj.incoming || []).forEach(row => { inRaw += calcVkKctcIncomingRow(row, state.rates, ex).totalRaw; });
+    const incomingTotal = round(inRaw, 0);
+
+    const outSums = {
+      pallet: 0, packPallet: 0, extraPl: 0, sku: 0, ton: 0, cbm: 0,
+      packaging: 0, sorting: 0, liftOn: 0, palletCharge: 0, stevedoring: 0, extVnd: 0, serviceVnd: 0
+    };
+    let outRaw = 0;
+    (kObj.outgoing || []).forEach(row => {
+      const c = calcVkKctcOutgoingRow(row, state.rates, ex);
+      outSums.pallet += num(row.pallet);
+      outSums.packPallet += num(row.packPallet);
+      outSums.extraPl += c.extraPl;
+      outSums.sku += num(row.sku);
+      outSums.ton = round(outSums.ton + num(row.ton), 3);
+      outSums.cbm = round(outSums.cbm + num(row.cbm), 3);
+      outSums.packaging += c.packagingRaw;
+      outSums.sorting += c.sortingRaw;
+      outSums.liftOn += c.liftOnRaw;
+      outSums.palletCharge += c.palletChargeRaw;
+      outSums.stevedoring += c.stevedoringRaw;
+      outSums.extVnd += num(row.extVnd);
+      outSums.serviceVnd += num(row.serviceVnd);
+      outRaw += c.totalRaw;
+    });
+    const outgoingTotal = round(outRaw, 0);
+
+    const stObj = kObj.storage || {};
+    let storageBaseUsd = 0;
+    const hasActivity = (kObj.incoming || []).length > 0 || (kObj.outgoing || []).length > 0 || (stObj.overrideUsd !== undefined && stObj.overrideUsd !== null && stObj.overrideUsd !== '');
+    if (stObj.overrideUsd !== undefined && stObj.overrideUsd !== null && stObj.overrideUsd !== '') {
+      storageBaseUsd = num(stObj.overrideUsd);
+    } else if (hasActivity) {
+      const daily = calcDailyStorage(state.meta, stObj.openingBalance, kObj.incoming, kObj.outgoing, stObj.dailyOverrides);
+      const dayRate = num(stObj.palletDayRate || 0.155);
+      storageBaseUsd = round(daily.series.reduce((s, d) => s + Math.max(0, d.balance) * dayRate, 0), 2);
+    }
+    const storageVnd = round(storageBaseUsd * ex, 0);
+    const mgmtPct = r.storageMgmtPct !== undefined ? num(r.storageMgmtPct) : 10;
+    const mgmtVnd = round(storageVnd * (mgmtPct / 100), 0);
+    const storageTotal = storageVnd + mgmtVnd;
+
+    const preVat = incomingTotal + outgoingTotal + storageTotal;
+    const vat = round(preVat * (vatPct / 100), 0);
+    const grandTotal = preVat + vat;
+
+    return {
+      incomingTotal,
+      outSums: {
+        pallet: outSums.pallet,
+        packPallet: outSums.packPallet,
+        extraPl: outSums.extraPl,
+        sku: outSums.sku,
+        ton: outSums.ton,
+        cbm: outSums.cbm,
+        packaging: round(outSums.packaging, 0),
+        sorting: round(outSums.sorting, 0),
+        liftOn: round(outSums.liftOn, 0),
+        palletCharge: round(outSums.palletCharge, 0),
+        stevedoring: round(outSums.stevedoring, 0),
+        extVnd: round(outSums.extVnd, 0),
+        serviceVnd: round(outSums.serviceVnd, 0)
+      },
+      outgoingTotal,
+      storageBaseUsd,
+      storageVnd,
+      mgmtVnd,
+      storageTotal,
+      preVat,
+      vat,
+      grandTotal
+    };
+  }
+
+  function calcVkNasaLocalRow(row) {
+    const infra = num(row.infraVnd);
+    const liftOff = num(row.liftOffVnd);
+    const liftOnImo = num(row.liftOnImoVnd);
+    const localCharge = num(row.localChargeVnd);
+    const other = num(row.otherVnd);
+    const total = round(infra + liftOff + liftOnImo + localCharge + other, 0);
+    return { infra, liftOff, liftOnImo, localCharge, other, total };
+  }
+
+  function calcVkNasaIncomingRow(row, rates, nasaExRate) {
+    const r = (rates && rates.nasa) || {};
+    const ex = num(nasaExRate) || 26080;
+    const customsIn = row.hasCustomsIn ? (r.inCustoms || 43) * ex : 0;
+    const handling = row.hasHandling ? (r.inHandling || 10) * ex : 0;
+    const transport = num(row.transportVnd);
+    const totalRaw = customsIn + handling + transport;
+    return {
+      customsIn: round(customsIn, 0),
+      handling: round(handling, 0),
+      transport: round(transport, 0),
+      totalRaw,
+      total: round(totalRaw, 0)
+    };
+  }
+
+  function calcVkNasaOutgoingRow(row, rates, nasaExRate) {
+    const r = (rates && rates.nasa) || {};
+    const ex = num(nasaExRate) || 26080;
+    const customsIn = row.hasCustomsIn ? (r.outCustomsIn || 43) * ex : 0;
+    const customsOut = row.hasCustomsOut ? (r.outCustomsOut || 18) * ex : 0;
+    const liquidation = row.hasLiquidation ? (r.outLiquidation || 18) * ex : 0;
+    const doCharge = row.hasDoCharge ? (r.outDoCharge || 18) * ex : 0;
+    const ownership = row.hasOwnership ? (r.outOwnership || 28) * ex : 0;
+    const transport = num(row.transportVnd);
+    const totalRaw = customsIn + customsOut + liquidation + doCharge + ownership + transport;
+    return {
+      customsIn: round(customsIn, 0),
+      customsOut: round(customsOut, 0),
+      liquidation: round(liquidation, 0),
+      doCharge: round(doCharge, 0),
+      ownership: round(ownership, 0),
+      transport: round(transport, 0),
+      totalRaw,
+      total: round(totalRaw, 0)
+    };
+  }
+
+  function calcVkNasaSummary(state) {
+    const nasaEx = num(state.meta.nasaExRate || state.meta.exRate) || 26080;
+    const vatPct = num(state.meta.vatRate);
+    const nObj = state.nasa || { local: [], incoming: [], outgoing: [] };
+
+    let localTotal = 0;
+    (nObj.local || []).forEach(row => { localTotal += calcVkNasaLocalRow(row).total; });
+
+    let inRaw = 0;
+    (nObj.incoming || []).forEach(row => { inRaw += calcVkNasaIncomingRow(row, state.rates, nasaEx).totalRaw; });
+    const incomingTotal = round(inRaw, 0);
+
+    const outSums = { customsIn: 0, customsOut: 0, liquidation: 0, doCharge: 0, ownership: 0, transport: 0 };
+    let outRaw = 0;
+    (nObj.outgoing || []).forEach(row => {
+      const c = calcVkNasaOutgoingRow(row, state.rates, nasaEx);
+      outSums.customsIn += c.customsIn;
+      outSums.customsOut += c.customsOut;
+      outSums.liquidation += c.liquidation;
+      outSums.doCharge += c.doCharge;
+      outSums.ownership += c.ownership;
+      outSums.transport += c.transport;
+      outRaw += c.totalRaw;
+    });
+    const outgoingTotal = round(outRaw, 0);
+
+    const preVat = localTotal + incomingTotal + outgoingTotal;
+    const vat = round(preVat * (vatPct / 100), 0);
+    const grandTotal = preVat + vat;
+
+    return { localTotal, incomingTotal, outSums, outgoingTotal, preVat, vat, grandTotal };
+  }
+
+  function calcVkClientIncomingRow(row, rates, exRate) {
+    const r = (rates && rates.konoike) || {};
+    const ex = num(exRate) || 26080;
+    const unloading = (num(row.cont20) * (r.inUnload20 || 60) + num(row.cont40) * (r.inUnload40 || 80)) * ex;
+    const customsIn = row.hasCustomsIn ? (r.inCustoms || 50) * ex : 0;
+    const handling = row.hasHandling ? (r.inHandling || 10) * ex : 0;
+    const infra = num(row.infraVnd);
+    const liftOff = num(row.liftOffVnd);
+    const liftOnImo = num(row.liftOnImoVnd);
+    const localCharge = num(row.localChargeVnd);
+    const transport = num(row.transportVnd);
+    const totalRaw = unloading + customsIn + handling + infra + liftOff + liftOnImo + localCharge + transport;
+    return {
+      unloading: round(unloading, 0),
+      customsIn: round(customsIn, 0),
+      handling: round(handling, 0),
+      infra: round(infra, 0),
+      liftOff: round(liftOff, 0),
+      liftOnImo: round(liftOnImo, 0),
+      localCharge: round(localCharge, 0),
+      transport: round(transport, 0),
+      totalRaw,
+      total: round(totalRaw, 0)
+    };
+  }
+
+  function calcVkClientOutgoingRow(row, rates, exRate) {
+    const r = (rates && rates.konoike) || {};
+    const ex = num(exRate) || 26080;
+    const customsOut = row.hasCustomsOut ? (r.outCustomsOut || 40) * ex : 0;
+    const customsIn = row.hasCustomsIn ? (r.outCustomsIn || 50) * ex : 0;
+    const liquidation = row.hasLiquidation ? (r.outLiquidation || 20) * ex : 0;
+    const doCharge = row.hasDoCharge ? (r.outDoCharge || 30) * ex : 0;
+    const ownership = row.hasOwnership ? (r.outOwnership || 40) * ex : 0;
+    const packaging = num(row.packPallet) * (r.outPackaging || 10) * ex;
+    const sorting = num(row.sku) * (r.outSorting || 2) * ex;
+    const liftMin = r.outLiftOnMin !== undefined ? num(r.outLiftOnMin) : 30;
+    const liftRate = r.outLiftOnCbm !== undefined ? num(r.outLiftOnCbm) : 3;
+    const liftOn = row.skipLiftOn ? 0 : Math.max(liftMin, num(row.cbm) * liftRate) * ex;
+    const palletCharge = num(row.palletKctc) * (r.outPalletCharge || 10) * ex;
+    const extension = row.hasExtension ? (r.outExtension || 65) * ex : 0;
+    const service = num(row.serviceVnd);
+    const transport = num(row.transportVnd);
+    const totalRaw = customsOut + customsIn + liquidation + doCharge + ownership + packaging + sorting + liftOn + palletCharge + extension + service + transport;
+    return {
+      customsOutRaw: customsOut,
+      customsInRaw: customsIn,
+      liquidationRaw: liquidation,
+      doChargeRaw: doCharge,
+      ownershipRaw: ownership,
+      packagingRaw: packaging,
+      sortingRaw: sorting,
+      liftOnRaw: liftOn,
+      palletChargeRaw: palletCharge,
+      extensionRaw: extension,
+      customsOut: round(customsOut, 0),
+      customsIn: round(customsIn, 0),
+      liquidation: round(liquidation, 0),
+      doCharge: round(doCharge, 0),
+      ownership: round(ownership, 0),
+      packaging: round(packaging, 0),
+      sorting: round(sorting, 0),
+      liftOn: round(liftOn, 0),
+      palletCharge: round(palletCharge, 0),
+      extension: round(extension, 0),
+      service: round(service, 0),
+      transport: round(transport, 0),
+      totalRaw,
+      total: round(totalRaw, 0)
+    };
+  }
+
+  function calcVkClientSummary(state) {
+    const ex = num(state.meta.exRate) || 26080;
+    const vatPct = num(state.meta.vatRate);
+    const r = (state.rates && state.rates.konoike) || {};
+    const cObj = state.nishi || { incoming: [], outgoing: [], storage: {} };
+
+    let inRaw = 0;
+    (cObj.incoming || []).forEach(row => { inRaw += calcVkClientIncomingRow(row, state.rates, ex).totalRaw; });
+    const incomingTotal = round(inRaw, 0);
+
+    const outSums = {
+      pallet: 0, packPallet: 0, palletKctc: 0, sku: 0, ton: 0, cbm: 0,
+      customsOut: 0, customsIn: 0, liquidation: 0, doCharge: 0, ownership: 0,
+      packaging: 0, sorting: 0, liftOn: 0, palletCharge: 0, extension: 0, service: 0, transport: 0
+    };
+    let outRaw = 0;
+    (cObj.outgoing || []).forEach(row => {
+      const c = calcVkClientOutgoingRow(row, state.rates, ex);
+      outSums.pallet += num(row.pallet);
+      outSums.packPallet += num(row.packPallet);
+      outSums.palletKctc += num(row.palletKctc);
+      outSums.sku += num(row.sku);
+      outSums.ton = round(outSums.ton + num(row.ton), 3);
+      outSums.cbm = round(outSums.cbm + num(row.cbm), 3);
+      outSums.customsOut += c.customsOutRaw;
+      outSums.customsIn += c.customsInRaw;
+      outSums.liquidation += c.liquidationRaw;
+      outSums.doCharge += c.doChargeRaw;
+      outSums.ownership += c.ownershipRaw;
+      outSums.packaging += c.packagingRaw;
+      outSums.sorting += c.sortingRaw;
+      outSums.liftOn += c.liftOnRaw;
+      outSums.palletCharge += c.palletChargeRaw;
+      outSums.extension += c.extensionRaw;
+      outSums.service += num(row.serviceVnd);
+      outSums.transport += num(row.transportVnd);
+      outRaw += c.totalRaw;
+    });
+    const outgoingTotal = round(outRaw, 0);
+
+    const stObj = cObj.storage || {};
+    let storageBaseUsd = 0;
+    if (stObj.overrideUsd !== undefined && stObj.overrideUsd !== null && stObj.overrideUsd !== '') {
+      storageBaseUsd = num(stObj.overrideUsd);
+    } else {
+      const daily = calcDailyStorage(state.meta, stObj.openingBalance, cObj.incoming, cObj.outgoing, stObj.dailyOverrides);
+      const dayRate = num(stObj.palletDayRate || 0.16);
+      storageBaseUsd = round(daily.series.reduce((s, d) => s + Math.max(0, d.balance) * dayRate, 0), 2);
+    }
+    const storageVnd = round(storageBaseUsd * ex, 0);
+    const mgmtPct = r.storageMgmtPct !== undefined ? num(r.storageMgmtPct) : 15;
+    const mgmtVnd = round(storageVnd * (mgmtPct / 100), 0);
+    const storageTotal = storageVnd + mgmtVnd;
+
+    const preVat = incomingTotal + outgoingTotal + storageTotal;
+    const vat = round(preVat * (vatPct / 100), 0);
+    const grandTotal = preVat + vat;
+
+    return {
+      incomingTotal,
+      outSums: {
+        pallet: outSums.pallet,
+        packPallet: outSums.packPallet,
+        palletKctc: outSums.palletKctc,
+        sku: outSums.sku,
+        ton: outSums.ton,
+        cbm: outSums.cbm,
+        customsOut: round(outSums.customsOut, 0),
+        customsIn: round(outSums.customsIn, 0),
+        liquidation: round(outSums.liquidation, 0),
+        doCharge: round(outSums.doCharge, 0),
+        ownership: round(outSums.ownership, 0),
+        packaging: round(outSums.packaging, 0),
+        sorting: round(outSums.sorting, 0),
+        liftOn: round(outSums.liftOn, 0),
+        palletCharge: round(outSums.palletCharge, 0),
+        extension: round(outSums.extension, 0),
+        service: round(outSums.service, 0),
+        transport: round(outSums.transport, 0)
+      },
+      outgoingTotal,
+      storageBaseUsd,
+      storageVnd,
+      mgmtVnd,
+      storageTotal,
+      preVat,
+      vat,
+      grandTotal
+    };
+  }
+
+  // Merge KCTC (warehouse) + NASA (customs/trucking/local) into Vi Khổng Debit Note (Konoike VND)
+  function mergeKctcNasaToVkDebit(state) {
+    const uid = window.KonoikeApp.Defaults.uid;
+    const kIn = (state.kctc && state.kctc.incoming) || [];
+    const kOut = (state.kctc && state.kctc.outgoing) || [];
+    const nLoc = (state.nasa && state.nasa.local) || [];
+    const nIn = (state.nasa && state.nasa.incoming) || [];
+    const nOut = (state.nasa && state.nasa.outgoing) || [];
+
+    // 1) Merge Incoming by B/L or Invoice
+    const inMerged = [];
+    const usedNIn = new Set();
+    const usedNLoc = new Set();
+
+    kIn.forEach(k => {
+      const kBl = normInv(k.blNo);
+      const kInv = normInv(k.invoice);
+      const niIdx = nIn.findIndex((n, i) => !usedNIn.has(i) && ((kBl && normInv(n.blNo) === kBl) || (kInv && normInv(n.invoice).includes(kInv))));
+      const nlIdx = nLoc.findIndex((l, i) => !usedNLoc.has(i) && ((kBl && normInv(l.blNo) === kBl) || (kInv && normInv(l.invoice).includes(kInv))));
+      const ni = niIdx >= 0 ? (usedNIn.add(niIdx), nIn[niIdx]) : null;
+      const nl = nlIdx >= 0 ? (usedNLoc.add(nlIdx), nLoc[nlIdx]) : null;
+
+      inMerged.push({
+        id: uid('vkc_in'),
+        dateIn: k.dateIn || (ni && ni.dateIn) || '',
+        invoice: k.invoice || (ni && ni.invoice) || '',
+        blNo: k.blNo || (ni && ni.blNo) || '',
+        cdsNo: k.cdsNo || (ni && ni.cdsNo) || '',
+        contractNo: k.contractNo || state.meta.contractNo || '',
+        pallet: num(k.pallet),
+        cont20: num(k.cont20) || (ni ? num(ni.cont20) : 0),
+        cont40: num(k.cont40) || (ni ? num(ni.cont40) : 0),
+        ton: num(k.ton),
+        cbm: num(k.cbm),
+        hasCustomsIn: ni ? !!ni.hasCustomsIn : true,
+        hasHandling: ni ? !!ni.hasHandling : true,
+        infraVnd: nl ? num(nl.infraVnd) : 0,
+        liftOffVnd: nl ? num(nl.liftOffVnd) : 0,
+        liftOnImoVnd: nl ? num(nl.liftOnImoVnd) : 0,
+        localChargeVnd: nl ? num(nl.localChargeVnd) : 0,
+        transportVnd: ni ? num(ni.transportVnd) : 0,
+        truckNo: ni ? (ni.truckNo || '') : '',
+        remark: ni ? (ni.route || ni.remark || '') : (k.remark || '')
+      });
+    });
+
+    nIn.forEach((ni, i) => {
+      if (usedNIn.has(i)) return;
+      const nl = nLoc.find((l, li) => !usedNLoc.has(li) && normInv(l.blNo) === normInv(ni.blNo));
+      inMerged.push({
+        id: uid('vkc_in'),
+        dateIn: ni.dateIn, invoice: ni.invoice, blNo: ni.blNo, cdsNo: ni.cdsNo,
+        contractNo: state.meta.contractNo || '', pallet: nl ? num(nl.pallet) : 0,
+        cont20: num(ni.cont20), cont40: num(ni.cont40), ton: nl ? num(nl.ton) : 0, cbm: 0,
+        hasCustomsIn: !!ni.hasCustomsIn, hasHandling: !!ni.hasHandling,
+        infraVnd: nl ? num(nl.infraVnd) : 0, liftOffVnd: nl ? num(nl.liftOffVnd) : 0,
+        liftOnImoVnd: nl ? num(nl.liftOnImoVnd) : 0, localChargeVnd: nl ? num(nl.localChargeVnd) : 0,
+        transportVnd: num(ni.transportVnd), truckNo: ni.truckNo || '', remark: ni.route || ''
+      });
+    });
+
+    // 2) Merge Outgoing by Invoice
+    const kOutMap = new Map();
+    kOut.forEach(k => { const key = normInv(k.invoice); if (key) kOutMap.set(key, k); });
+    const nOutMap = new Map();
+    nOut.forEach(n => { const key = normInv(n.invoice); if (key) nOutMap.set(key, n); });
+
+    const allKeys = [];
+    const seen = new Set();
+    [...nOut, ...kOut].forEach(r => {
+      const key = normInv(r.invoice);
+      if (key && !seen.has(key)) { seen.add(key); allKeys.push(key); }
+    });
+
+    const outMerged = allKeys.map(key => {
+      const k = kOutMap.get(key) || null;
+      const n = nOutMap.get(key) || null;
+      const eu = (k && k.endUser) || (n && n.endUser) || '';
+      const isVkEndUser = eu.toUpperCase().includes('VI KH');
+      const packPl = k ? num(k.packPallet) : 0;
+      const pl = k ? num(k.pallet) : 0;
+      return {
+        id: uid('vkc_out'),
+        dateOut: (k && k.dateOut) || (n && n.dateOut) || '',
+        endUser: eu,
+        invoice: (k && k.invoice) || (n && n.invoice) || key,
+        pallet: pl,
+        packPallet: packPl,
+        palletKctc: Math.max(0, packPl - pl),
+        cds: k ? (num(k.cds) || 1) : (n && n.cdsNo ? 1 : 0),
+        sku: k ? num(k.sku) : 0,
+        ton: k ? num(k.ton) : 0,
+        cbm: k ? num(k.cbm) : 0,
+        hasCustomsOut: n ? !!n.hasCustomsOut : false,
+        hasCustomsIn: n ? !!n.hasCustomsIn : isVkEndUser,
+        hasLiquidation: n ? !!n.hasLiquidation : true,
+        hasDoCharge: n ? !!n.hasDoCharge : true,
+        hasOwnership: n ? !!n.hasOwnership : !isVkEndUser,
+        hasExtension: k ? num(k.extVnd) > 0 : false,
+        skipLiftOn: !k && !!n,
+        serviceVnd: k ? num(k.serviceVnd) : 0,
+        transportVnd: n ? num(n.transportVnd) : 0,
+        truckNo: n ? (n.truckNo || '') : '',
+        remark: (n && n.route) || (k && k.remark) || ''
+      };
+    });
+    outMerged.sort((a, b) => (a.dateOut || '').localeCompare(b.dateOut || '') || a.invoice.localeCompare(b.invoice));
+
+    const openingBal = (state.kctc && state.kctc.storage && num(state.kctc.storage.openingBalance)) ||
+      (state.nishi && state.nishi.storage && num(state.nishi.storage.openingBalance)) || 0;
+
+    return {
+      incoming: inMerged,
+      outgoing: outMerged,
+      openingBalance: openingBal
+    };
   }
 
   window.KonoikeApp.Calc = {
@@ -767,6 +1301,18 @@
     calcNishiOutgoingRow,
     calcDailyStorage,
     calcNishiSummary,
-    reconcileFollowingAndKctc
+    reconcileFollowingAndKctc,
+    // Vi Khổng 2-vendor VND exports
+    calcVkKctcIncomingRow,
+    calcVkKctcOutgoingRow,
+    calcVkKctcSummary,
+    calcVkNasaLocalRow,
+    calcVkNasaIncomingRow,
+    calcVkNasaOutgoingRow,
+    calcVkNasaSummary,
+    calcVkClientIncomingRow,
+    calcVkClientOutgoingRow,
+    calcVkClientSummary,
+    mergeKctcNasaToVkDebit
   };
 })();

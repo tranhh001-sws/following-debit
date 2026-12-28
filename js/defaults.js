@@ -405,12 +405,20 @@
       nishiDebitDate: endISO,
       kctcDebitNo: `01-DN ${mm}-${yyyy}`,
       kctcDebitDate: endISO,
+      nasaDebitNo: `01-DN ${mm}/${yyyy}`,
+      nasaDebitDate: endISO,
       exRate: defaultExRate || 26080,
+      nasaExRate: defaultExRate || 26080,
       kctc: {
         incoming: [],
         outgoing: [],
         peWrappingRolls: 0,
         storage: { openingBalance: 0, electricUsd: 0, dailyOverrides: {}, cool20Opening: 0, cool5Opening: 0 }
+      },
+      nasa: {
+        local: [],
+        incoming: [],
+        outgoing: []
       },
       nishi: {
         incoming: [],
@@ -498,10 +506,14 @@
         note: 'Nishi Tokyo Chemix • Hợp đồng 92/2026/KCTC NQ'
       });
     }
+    const customers = [nishiCust];
+    if (window.KonoikeApp.ViKhongHistory && typeof window.KonoikeApp.ViKhongHistory.buildViKhongCustomer === 'function') {
+      customers.push(window.KonoikeApp.ViKhongHistory.buildViKhongCustomer());
+    }
     return {
       activeView: 'home', // 'home' | 'customer'
       activeCustomerId: nishiCust.id,
-      customers: [nishiCust]
+      customers
     };
   }
 

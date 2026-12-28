@@ -881,11 +881,550 @@
     };
   }
 
+  // ==================== 5. VI KHỔNG IMPORTERS (KCTC / NASA / VI KHỔNG DEBIT) ====================
+
+  function findRowByLabel(sh, range, colIdx, matchFn) {
+    for (let r = 0; r <= range.e.r; r++) {
+      const txt = String(cellVal(sh, r, colIdx) || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      if (txt && matchFn(txt)) return r;
+    }
+    return -1;
+  }
+
+  function findExRateInSheet(sh, range) {
+    for (let r = 0; r <= Math.min(12, range.e.r); r++) {
+      for (let c = 0; c <= range.e.c; c++) {
+        const s = String(cellVal(sh, r, c) || '').toLowerCase();
+        if (s.includes('ex-rate') || s.includes('ex rate')) {
+          const v1 = window.KonoikeApp.Calc.num(cellVal(sh, r, c + 1));
+          if (v1 > 10000) return v1;
+          const v2 = window.KonoikeApp.Calc.num(cellVal(sh, r + 1, c));
+          if (v2 > 10000) return v2;
+        }
+      }
+    }
+    return null;
+  }
+
+  function extractHeadMeta(wb, candidates) {
+    const XLSX = ensureXLSX();
+    let debitNo = '', debitDate = '';
+    const sh = findSheetByName(wb, candidates);
+    if (!sh) return { debitNo, debitDate };
+    const rows = XLSX.utils.sheet_to_json(sh, { header: 1, raw: true, defval: '' });
+    rows.forEach(r => {
+      for (let c = 0; c < r.length; c++) {
+        const t = String(r[c] || '').toUpperCase().trim();
+        if (t.includes('DEBIT NOTE NO')) {
+          const val = r.slice(c + 1).find(x => String(x).trim() !== '');
+          if (val) debitNo = String(val).trim();
+        }
+        if (t === 'DATE:' || t === 'DATE') {
+          const val = r.slice(c + 1).find(x => String(x).trim() !== '');
+          if (val) debitDate = parseExcelDate(val, true) || debitDate;
+        }
+      }
+    });
+    return { debitNo, debitDate };
+  }
+
+  async function importViKhongKctcFile(file) {
+    const wb = await readWorkbook(file);
+    const XLSX = ensureXLSX();
+    const uid = window.KonoikeApp.Defaults.uid;
+    const num = window.KonoikeApp.Calc.num;
+    const meta = extractHeadMeta(wb, ['TOTAL', 'Head']);
+    let exRate = null;
+    const incoming = [];
+    const outgoing = [];
+    const storage = { mode: 'per_pallet_day', palletDayRate: 0.155, overrideUsd: null, openingBalance: 0, electricUsd: 0, dailyOverrides: {} };
+
+    // Incoming (horizontal)
+    const shIn = findSheetByName(wb, ['Incoming']);
+    if (shIn && shIn['!ref']) {
+      const range = XLSX.utils.decode_range(shIn['!ref']);
+      exRate = findExRateInSheet(shIn, range) || exRate;
+      const rDate = findRowByLabel(shIn, range, 1, s => s.includes('date-in'));
+      const rInv = findRowByLabel(shIn, range, 1, s => s.includes('invoice'));
+      const rBl = findRowByLabel(shIn, range, 1, s => s.includes('b/l'));
+      const rCds = findRowByLabel(shIn, range, 1, s => s.includes('cds'));
+      const rCont = findRowByLabel(shIn, range, 1, s => s.includes('contract'));
+      const rPl = findRowByLabel(shIn, range, 1, s => s === 'pallet');
+      const r20 = findRowByLabel(shIn, range, 1, s => s.includes("20'"));
+      const r40 = findRowByLabel(shIn, range, 1, s => s.includes("40'"));
+      const rTon = findRowByLabel(shIn, range, 1, s => s === 'ton' || s === 'gw');
+      const rCbm = findRowByLabel(shIn, range, 1, s => s === 'cbm');
+      const rStev = findRowByLabel(shIn, range, 0, s => s.includes('stevedoring'));
+      const rPe = findRowByLabel(shIn, range, 0, s => s.includes('pe wrap'));
+
+      if (rDate >= 0) {
+        for (let c = 2; c <= range.e.c; c++) {
+          const head = String(cellVal(shIn, Math.max(0, rDate - 1), c)).toLowerCase();
+          if (head.includes('subtotal') || head.includes('sub total') || head.includes('ex-rate')) break;
+          const dateIn = parseExcelDate(cellVal(shIn, rDate, c), false);
+          const inv = rInv >= 0 ? String(cellVal(shIn, rInv, c)).trim() : '';
+          const pl = rPl >= 0 ? num(cellVal(shIn, rPl, c)) : 0;
+          const c20 = r20 >= 0 ? num(cellVal(shIn, r20, c)) : 0;
+          const c40 = r40 >= 0 ? num(cellVal(shIn, r40, c)) : 0;
+          if (!dateIn && !inv && pl === 0 && c20 === 0 && c40 === 0) continue;
+          incoming.push({
+            id: uid('vkk_in'),
+            dateIn,
+            invoice: inv,
+            blNo: rBl >= 0 ? String(cellVal(shIn, rBl, c)).trim() : '',
+            cdsNo: rCds >= 0 ? String(cellVal(shIn, rCds, c)).trim() : '',
+            contractNo: rCont >= 0 ? String(cellVal(shIn, rCont, c)).trim() : '28/2026/KCTC NQ',
+            pallet: pl,
+            cont20: c20,
+            cont40: c40,
+            ton: rTon >= 0 ? num(cellVal(shIn, rTon, c)) : 0,
+            cbm: rCbm >= 0 ? num(cellVal(shIn, rCbm, c)) : 0,
+            hasStevedoring: rStev >= 0 ? num(cellVal(shIn, rStev, c)) > 0 : false,
+            pePallet: (rPe >= 0 && exRate && num(cellVal(shIn, rPe, c)) > 0) ? Math.round(num(cellVal(shIn, rPe, c)) / (2 * exRate)) : 0,
+            remark: ''
+          });
+        }
+      }
+    }
+
+    // Outgoing (horizontal)
+    const shOut = findSheetByName(wb, ['Outgoing']);
+    if (shOut && shOut['!ref']) {
+      const range = XLSX.utils.decode_range(shOut['!ref']);
+      exRate = findExRateInSheet(shOut, range) || exRate;
+      const rSno = findRowByLabel(shOut, range, 1, s => s.includes('s/no'));
+      const rDate = findRowByLabel(shOut, range, 1, s => s.includes('date-out'));
+      const rEu = findRowByLabel(shOut, range, 1, s => s.includes('end user'));
+      const rInv = findRowByLabel(shOut, range, 1, s => s.includes('d/o') || s.includes('invoice'));
+      const rPl = findRowByLabel(shOut, range, 1, s => s === 'pallet');
+      const rPack = findRowByLabel(shOut, range, 1, s => s.includes('without unpacking') || s.includes('packaging'));
+      const rCds = findRowByLabel(shOut, range, 1, s => s.includes('cds'));
+      const rSku = findRowByLabel(shOut, range, 1, s => s.includes('sku'));
+      const rTon = findRowByLabel(shOut, range, 1, s => s === 'ton' || s === 'gw');
+      const rCbm = findRowByLabel(shOut, range, 1, s => s === 'cbm');
+      const rStev = findRowByLabel(shOut, range, 0, s => s.includes('stevedoring'));
+      const rExt = findRowByLabel(shOut, range, 0, s => s.includes('extension') || s.includes('gia han') || s.includes('gia hạn'));
+      const rSrv = findRowByLabel(shOut, range, 0, s => s.includes('service charge'));
+
+      if (rInv >= 0) {
+        for (let c = 2; c <= range.e.c; c++) {
+          const snoVal = rSno >= 0 ? String(cellVal(shOut, rSno, c)).toLowerCase() : '';
+          if (snoVal.includes('sub total') || snoVal.includes('subtotal') || snoVal.includes('ex-rate')) break;
+          const inv = String(cellVal(shOut, rInv, c)).trim();
+          const dateOut = rDate >= 0 ? parseExcelDate(cellVal(shOut, rDate, c), false) : '';
+          if (!inv && !dateOut) continue;
+          const pl = rPl >= 0 ? num(cellVal(shOut, rPl, c)) : 0;
+          const packPl = rPack >= 0 ? num(cellVal(shOut, rPack, c)) : pl;
+          outgoing.push({
+            id: uid('vkk_out'),
+            dateOut,
+            endUser: rEu >= 0 ? String(cellVal(shOut, rEu, c)).trim() : '',
+            invoice: inv,
+            pallet: pl,
+            packPallet: packPl,
+            cds: rCds >= 0 ? (num(cellVal(shOut, rCds, c)) || 1) : 1,
+            sku: rSku >= 0 ? num(cellVal(shOut, rSku, c)) : 0,
+            ton: rTon >= 0 ? num(cellVal(shOut, rTon, c)) : 0,
+            cbm: rCbm >= 0 ? num(cellVal(shOut, rCbm, c)) : 0,
+            extVnd: rExt >= 0 ? num(cellVal(shOut, rExt, c)) : 0,
+            serviceVnd: rSrv >= 0 ? num(cellVal(shOut, rSrv, c)) : 0,
+            hasStevedoring: rStev >= 0 ? num(cellVal(shOut, rStev, c)) > 0 : false,
+            remark: ''
+          });
+        }
+      }
+    }
+
+    // Storage Detail
+    const shStDet = findSheetByName(wb, ['Storage Charge in Detail']);
+    if (shStDet && shStDet['!ref']) {
+      const range = XLSX.utils.decode_range(shStDet['!ref']);
+      const rBal = findRowByLabel(shStDet, range, 1, s => s.includes('balance'));
+      if (rBal >= 0) storage.openingBalance = num(cellVal(shStDet, rBal, 2));
+      const rRate = findRowByLabel(shStDet, range, 1, s => s.includes('storage charge'));
+      if (rRate >= 0) {
+        const dr = num(cellVal(shStDet, rRate, 2));
+        if (dr > 0 && dr < 5) storage.palletDayRate = dr;
+      }
+      const rTot = findRowByLabel(shStDet, range, 1, s => s.includes('total (usd)') || s.includes('total usd'));
+      if (rTot >= 0) {
+        const usdTot = num(cellVal(shStDet, rTot, 4));
+        if (usdTot > 0) storage.overrideUsd = Math.round(usdTot * 100) / 100;
+      }
+    }
+
+    return {
+      exRate,
+      kctcDebitNo: meta.debitNo,
+      kctcDebitDate: meta.debitDate,
+      incoming,
+      outgoing,
+      storage,
+      summary: `Đã nhập Debit KCTC (Vi Khổng): ${incoming.length} lô Nhập, ${outgoing.length} lô Xuất${exRate ? ', tỷ giá ' + exRate.toLocaleString('en-US') : ''}.`
+    };
+  }
+
+  async function importViKhongNasaFile(file) {
+    const wb = await readWorkbook(file);
+    const XLSX = ensureXLSX();
+    const uid = window.KonoikeApp.Defaults.uid;
+    const num = window.KonoikeApp.Calc.num;
+    const meta = extractHeadMeta(wb, ['TOTAL', 'Head']);
+    let nasaExRate = null;
+    const local = [];
+    const incoming = [];
+    const outgoing = [];
+
+    // Local sheet (horizontal)
+    const shLoc = findSheetByName(wb, ['Local']);
+    if (shLoc && shLoc['!ref']) {
+      const range = XLSX.utils.decode_range(shLoc['!ref']);
+      const rDate = findRowByLabel(shLoc, range, 1, s => s.includes('date'));
+      const rInv = findRowByLabel(shLoc, range, 1, s => s.includes('invoice'));
+      const rBl = findRowByLabel(shLoc, range, 1, s => s.includes('b/l'));
+      const rCds = findRowByLabel(shLoc, range, 1, s => s.includes('cds'));
+      const rPl = findRowByLabel(shLoc, range, 1, s => s === 'pallet');
+      const r20 = findRowByLabel(shLoc, range, 1, s => s.includes("20'"));
+      const r40 = findRowByLabel(shLoc, range, 1, s => s.includes("40'"));
+      const rTon = findRowByLabel(shLoc, range, 1, s => s === 'ton');
+      const rInfra = findRowByLabel(shLoc, range, 0, s => s.includes('infrastructure') || s.includes('cơ sở hạ tầng'));
+      const rLiftOff = findRowByLabel(shLoc, range, 0, s => s.includes('lift off'));
+      const rLiftOn = findRowByLabel(shLoc, range, 0, s => s.includes('lift on'));
+      const rLocalChg = findRowByLabel(shLoc, range, 0, s => s.includes('local charge'));
+
+      if (rInv >= 0) {
+        for (let c = 2; c <= range.e.c; c++) {
+          const head = String(cellVal(shLoc, Math.max(0, (rDate >= 0 ? rDate : rInv) - 1), c)).toLowerCase();
+          if (head.includes('subtotal') || head.includes('sub total')) break;
+          const inv = String(cellVal(shLoc, rInv, c)).trim();
+          const liftOff = rLiftOff >= 0 ? num(cellVal(shLoc, rLiftOff, c)) : 0;
+          const liftOn = rLiftOn >= 0 ? num(cellVal(shLoc, rLiftOn, c)) : 0;
+          const locChg = rLocalChg >= 0 ? num(cellVal(shLoc, rLocalChg, c)) : 0;
+          const infra = rInfra >= 0 ? num(cellVal(shLoc, rInfra, c)) : 0;
+          if (!inv && liftOff === 0 && liftOn === 0 && locChg === 0 && infra === 0) continue;
+          local.push({
+            id: uid('vkn_loc'),
+            dateIn: rDate >= 0 ? parseExcelDate(cellVal(shLoc, rDate, c), false) : '',
+            invoice: inv,
+            blNo: rBl >= 0 ? String(cellVal(shLoc, rBl, c)).trim() : '',
+            cdsNo: rCds >= 0 ? String(cellVal(shLoc, rCds, c)).trim() : '',
+            pallet: rPl >= 0 ? num(cellVal(shLoc, rPl, c)) : 0,
+            cont20: r20 >= 0 ? num(cellVal(shLoc, r20, c)) : 0,
+            cont40: r40 >= 0 ? num(cellVal(shLoc, r40, c)) : 0,
+            ton: rTon >= 0 ? num(cellVal(shLoc, rTon, c)) : 0,
+            infraVnd: Math.round(infra),
+            liftOffVnd: Math.round(liftOff),
+            liftOnImoVnd: Math.round(liftOn),
+            localChargeVnd: Math.round(locChg),
+            otherVnd: 0,
+            remark: ''
+          });
+        }
+      }
+    }
+
+    // Incoming sheet (horizontal)
+    const shIn = findSheetByName(wb, ['Incoming']);
+    if (shIn && shIn['!ref']) {
+      const range = XLSX.utils.decode_range(shIn['!ref']);
+      nasaExRate = findExRateInSheet(shIn, range) || nasaExRate;
+      const rDate = findRowByLabel(shIn, range, 1, s => s.includes('date-in'));
+      const rInv = findRowByLabel(shIn, range, 1, s => s.includes('invoice'));
+      const rBl = findRowByLabel(shIn, range, 1, s => s.includes('b/l'));
+      const rCds = findRowByLabel(shIn, range, 1, s => s.includes('cds'));
+      const r20 = findRowByLabel(shIn, range, 1, s => s.includes("20'"));
+      const r40 = findRowByLabel(shIn, range, 1, s => s.includes("40'"));
+      const rCustIn = findRowByLabel(shIn, range, 0, s => s.includes('customs in'));
+      const rHand = findRowByLabel(shIn, range, 0, s => s.includes('handling'));
+      const rTransStart = findRowByLabel(shIn, range, 0, s => s.includes('transportation'));
+      const rTot = findRowByLabel(shIn, range, 0, s => s === 'total' || s.startsWith('total '));
+      const rTruck = findRowByLabel(shIn, range, 0, s => s.includes('truck no'));
+
+      if (rInv >= 0) {
+        for (let c = 2; c <= range.e.c; c++) {
+          const head = String(cellVal(shIn, Math.max(0, (rDate >= 0 ? rDate : rInv) - 1), c)).toLowerCase();
+          if (head.includes('subtotal') || head.includes('sub total') || head.includes('ex-rate')) break;
+          const inv = String(cellVal(shIn, rInv, c)).trim();
+          const dateIn = rDate >= 0 ? parseExcelDate(cellVal(shIn, rDate, c), false) : '';
+          if (!inv && !dateIn) continue;
+          let transportVnd = 0;
+          if (rTransStart >= 0) {
+            const endR = rTot > rTransStart ? rTot - 1 : Math.min(range.e.r, rTransStart + 8);
+            for (let tr = rTransStart; tr <= endR; tr++) transportVnd += num(cellVal(shIn, tr, c));
+          }
+          incoming.push({
+            id: uid('vkn_in'),
+            dateIn,
+            invoice: inv,
+            blNo: rBl >= 0 ? String(cellVal(shIn, rBl, c)).trim() : '',
+            cdsNo: rCds >= 0 ? String(cellVal(shIn, rCds, c)).trim() : '',
+            cont20: r20 >= 0 ? num(cellVal(shIn, r20, c)) : 0,
+            cont40: r40 >= 0 ? num(cellVal(shIn, r40, c)) : 0,
+            hasCustomsIn: rCustIn >= 0 ? num(cellVal(shIn, rCustIn, c)) > 0 : false,
+            hasHandling: rHand >= 0 ? num(cellVal(shIn, rHand, c)) > 0 : false,
+            transportVnd: Math.round(transportVnd),
+            route: '',
+            truckNo: rTruck >= 0 ? String(cellVal(shIn, rTruck, c)).trim() : '',
+            remark: ''
+          });
+        }
+      }
+    }
+
+    // Outgoing sheet (horizontal)
+    const shOut = findSheetByName(wb, ['Outgoing']);
+    if (shOut && shOut['!ref']) {
+      const range = XLSX.utils.decode_range(shOut['!ref']);
+      nasaExRate = findExRateInSheet(shOut, range) || nasaExRate;
+      const rSno = findRowByLabel(shOut, range, 1, s => s.includes('s/no'));
+      const rDate = findRowByLabel(shOut, range, 1, s => s.includes('date-out'));
+      const rEu = findRowByLabel(shOut, range, 1, s => s.includes('end user'));
+      const rInv = findRowByLabel(shOut, range, 1, s => s.includes('d/o') || s.includes('invoice'));
+      const rCds = findRowByLabel(shOut, range, 1, s => s.includes('cds'));
+      const rCustOut = findRowByLabel(shOut, range, 0, s => s.includes('customs out') && !s.includes('ola'));
+      const rCustIn = findRowByLabel(shOut, range, 0, s => s.includes('customs in'));
+      const rLiq = findRowByLabel(shOut, range, 0, s => s.includes('liquidation'));
+      const rDo = findRowByLabel(shOut, range, 0, s => s.includes('do charge'));
+      const rOwn = findRowByLabel(shOut, range, 0, s => s.includes('ownership'));
+      const rTransStart = findRowByLabel(shOut, range, 0, s => s.includes('transportation'));
+      const rTot = findRowByLabel(shOut, range, 0, s => s === 'total' || s.startsWith('total '));
+      const rTruck = findRowByLabel(shOut, range, 0, s => s.includes('truck no'));
+
+      if (rInv >= 0) {
+        for (let c = 2; c <= range.e.c; c++) {
+          const snoVal = rSno >= 0 ? String(cellVal(shOut, rSno, c)).toLowerCase() : '';
+          if (snoVal.includes('sub total') || snoVal.includes('subtotal') || snoVal.includes('ex-rate')) break;
+          const inv = String(cellVal(shOut, rInv, c)).trim();
+          const dateOut = rDate >= 0 ? parseExcelDate(cellVal(shOut, rDate, c), false) : '';
+          if (!inv && !dateOut) continue;
+          let transportVnd = 0;
+          const routes = [];
+          if (rTransStart >= 0) {
+            const endR = rTot > rTransStart ? rTot - 1 : Math.min(range.e.r, rTransStart + 28);
+            for (let tr = rTransStart; tr <= endR; tr++) {
+              const v = num(cellVal(shOut, tr, c));
+              if (v > 0) {
+                transportVnd += v;
+                const lbl = String(cellVal(shOut, tr, 1) || cellVal(shOut, tr, 0) || '').trim();
+                if (lbl) routes.push(lbl);
+              }
+            }
+          }
+          outgoing.push({
+            id: uid('vkn_out'),
+            dateOut,
+            endUser: rEu >= 0 ? String(cellVal(shOut, rEu, c)).trim() : '',
+            invoice: inv,
+            cdsNo: rCds >= 0 ? String(cellVal(shOut, rCds, c)).trim() : '',
+            hasCustomsOut: rCustOut >= 0 ? num(cellVal(shOut, rCustOut, c)) > 0 : false,
+            hasCustomsIn: rCustIn >= 0 ? num(cellVal(shOut, rCustIn, c)) > 0 : false,
+            hasLiquidation: rLiq >= 0 ? num(cellVal(shOut, rLiq, c)) > 0 : false,
+            hasDoCharge: rDo >= 0 ? num(cellVal(shOut, rDo, c)) > 0 : false,
+            hasOwnership: rOwn >= 0 ? num(cellVal(shOut, rOwn, c)) > 0 : false,
+            transportVnd: Math.round(transportVnd),
+            route: routes.join(' + '),
+            truckNo: rTruck >= 0 ? String(cellVal(shOut, rTruck, c)).trim() : '',
+            remark: ''
+          });
+        }
+      }
+    }
+
+    return {
+      nasaExRate,
+      nasaDebitNo: meta.debitNo,
+      nasaDebitDate: meta.debitDate,
+      local,
+      incoming,
+      outgoing,
+      summary: `Đã nhập Debit NASA: ${local.length} Local, ${incoming.length} Nhập, ${outgoing.length} Xuất${nasaExRate ? ', tỷ giá ' + nasaExRate.toLocaleString('en-US') : ''}.`
+    };
+  }
+
+  async function importViKhongDebitFile(file) {
+    const wb = await readWorkbook(file);
+    const XLSX = ensureXLSX();
+    const uid = window.KonoikeApp.Defaults.uid;
+    const num = window.KonoikeApp.Calc.num;
+    const meta = extractHeadMeta(wb, ['Head', 'TOTAL']);
+    let exRate = null;
+    const incoming = [];
+    const outgoing = [];
+    const storage = { mode: 'per_pallet_day', palletDayRate: 0.16, minChargeUsd: 0, overrideUsd: null, openingBalance: 0, dailyOverrides: {} };
+
+    // Incoming (horizontal)
+    const shIn = findSheetByName(wb, ['Incoming']);
+    if (shIn && shIn['!ref']) {
+      const range = XLSX.utils.decode_range(shIn['!ref']);
+      exRate = findExRateInSheet(shIn, range) || exRate;
+      const rDate = findRowByLabel(shIn, range, 1, s => s.includes('date-in'));
+      const rInv = findRowByLabel(shIn, range, 1, s => s.includes('invoice'));
+      const rBl = findRowByLabel(shIn, range, 1, s => s.includes('b/l'));
+      const rCds = findRowByLabel(shIn, range, 1, s => s.includes('cds'));
+      const rCont = findRowByLabel(shIn, range, 1, s => s.includes('contract'));
+      const rPl = findRowByLabel(shIn, range, 1, s => s === 'pallet');
+      const r20 = findRowByLabel(shIn, range, 1, s => s.includes("20'"));
+      const r40 = findRowByLabel(shIn, range, 1, s => s.includes("40'"));
+      const rTon = findRowByLabel(shIn, range, 1, s => s === 'ton');
+      const rCbm = findRowByLabel(shIn, range, 1, s => s === 'cbm');
+      const rCustIn = findRowByLabel(shIn, range, 0, s => s.includes('customs in'));
+      const rHand = findRowByLabel(shIn, range, 0, s => s.includes('handling'));
+      const rInfra = findRowByLabel(shIn, range, 0, s => s.includes('infrastructure'));
+      const rLiftOff = findRowByLabel(shIn, range, 0, s => s.includes('lift off'));
+      const rLiftOn = findRowByLabel(shIn, range, 0, s => s.includes('lift on'));
+      const rLocalChg = findRowByLabel(shIn, range, 0, s => s.includes('local charge'));
+      const rTransStart = findRowByLabel(shIn, range, 0, s => s.includes('transportation'));
+      const rTot = findRowByLabel(shIn, range, 0, s => s === 'total' || s.startsWith('total '));
+      const rTruck = findRowByLabel(shIn, range, 0, s => s.includes('truck no'));
+
+      if (rInv >= 0) {
+        for (let c = 2; c <= range.e.c; c++) {
+          const head = String(cellVal(shIn, Math.max(0, (rDate >= 0 ? rDate : rInv) - 1), c)).toLowerCase();
+          if (head.includes('subtotal') || head.includes('sub total') || head.includes('ex-rate')) break;
+          const inv = String(cellVal(shIn, rInv, c)).trim();
+          const dateIn = rDate >= 0 ? parseExcelDate(cellVal(shIn, rDate, c), false) : '';
+          if (!inv && !dateIn) continue;
+          let transportVnd = 0;
+          if (rTransStart >= 0) {
+            const endR = rTot > rTransStart ? rTot - 1 : Math.min(range.e.r, rTransStart + 8);
+            for (let tr = rTransStart; tr <= endR; tr++) transportVnd += num(cellVal(shIn, tr, c));
+          }
+          incoming.push({
+            id: uid('vkc_in'),
+            dateIn, invoice: inv,
+            blNo: rBl >= 0 ? String(cellVal(shIn, rBl, c)).trim() : '',
+            cdsNo: rCds >= 0 ? String(cellVal(shIn, rCds, c)).trim() : '',
+            contractNo: rCont >= 0 ? String(cellVal(shIn, rCont, c)).trim() : '28/2026/KCTC NQ',
+            pallet: rPl >= 0 ? num(cellVal(shIn, rPl, c)) : 0,
+            cont20: r20 >= 0 ? num(cellVal(shIn, r20, c)) : 0,
+            cont40: r40 >= 0 ? num(cellVal(shIn, r40, c)) : 0,
+            ton: rTon >= 0 ? num(cellVal(shIn, rTon, c)) : 0,
+            cbm: rCbm >= 0 ? num(cellVal(shIn, rCbm, c)) : 0,
+            hasCustomsIn: rCustIn >= 0 ? num(cellVal(shIn, rCustIn, c)) > 0 : false,
+            hasHandling: rHand >= 0 ? num(cellVal(shIn, rHand, c)) > 0 : false,
+            infraVnd: rInfra >= 0 ? Math.round(num(cellVal(shIn, rInfra, c))) : 0,
+            liftOffVnd: rLiftOff >= 0 ? Math.round(num(cellVal(shIn, rLiftOff, c))) : 0,
+            liftOnImoVnd: rLiftOn >= 0 ? Math.round(num(cellVal(shIn, rLiftOn, c))) : 0,
+            localChargeVnd: rLocalChg >= 0 ? Math.round(num(cellVal(shIn, rLocalChg, c))) : 0,
+            transportVnd: Math.round(transportVnd),
+            truckNo: rTruck >= 0 ? String(cellVal(shIn, rTruck, c)).trim() : '',
+            remark: ''
+          });
+        }
+      }
+    }
+
+    // Outgoing (horizontal)
+    const shOut = findSheetByName(wb, ['Outgoing']);
+    if (shOut && shOut['!ref']) {
+      const range = XLSX.utils.decode_range(shOut['!ref']);
+      exRate = findExRateInSheet(shOut, range) || exRate;
+      const rSno = findRowByLabel(shOut, range, 1, s => s.includes('s/no'));
+      const rDate = findRowByLabel(shOut, range, 1, s => s.includes('date-out'));
+      const rEu = findRowByLabel(shOut, range, 1, s => s.includes('end user'));
+      const rInv = findRowByLabel(shOut, range, 1, s => s.includes('d/o') || s.includes('invoice'));
+      const rPl = findRowByLabel(shOut, range, 1, s => s === 'pallet');
+      const rPack = findRowByLabel(shOut, range, 1, s => s.includes('without unpacking') || s.includes('packaging'));
+      const rCds = findRowByLabel(shOut, range, 1, s => s.includes('cds'));
+      const rSku = findRowByLabel(shOut, range, 1, s => s.includes('sku'));
+      const rTon = findRowByLabel(shOut, range, 1, s => s === 'ton');
+      const rCbm = findRowByLabel(shOut, range, 1, s => s === 'cbm');
+
+      const rCustOut = findRowByLabel(shOut, range, 0, s => s.includes('customs out') && !s.includes('ola'));
+      const rCustIn = findRowByLabel(shOut, range, 0, s => s.includes('customs in'));
+      const rLiq = findRowByLabel(shOut, range, 0, s => s.includes('liquidation') && !s.includes('bwh'));
+      const rDo = findRowByLabel(shOut, range, 0, s => s.includes('do charge'));
+      const rOwn = findRowByLabel(shOut, range, 0, s => s.includes('ownership'));
+      const rLiftOn = findRowByLabel(shOut, range, 0, s => s.includes('lift on'));
+      const rPlChg = findRowByLabel(shOut, range, 0, s => s.includes('pallet charge'));
+      const rExt = findRowByLabel(shOut, range, 0, s => s.includes('extension'));
+      const rSrv = findRowByLabel(shOut, range, 0, s => s.includes('service charge'));
+      const rTransStart = findRowByLabel(shOut, range, 0, s => s.includes('transportation'));
+      const rTot = findRowByLabel(shOut, range, 0, s => s === 'total' || s.startsWith('total '));
+      const rTruck = findRowByLabel(shOut, range, 0, s => s.includes('truck no'));
+
+      if (rInv >= 0) {
+        for (let c = 2; c <= range.e.c; c++) {
+          const snoVal = rSno >= 0 ? String(cellVal(shOut, rSno, c)).toLowerCase() : '';
+          if (snoVal.includes('sub total') || snoVal.includes('subtotal') || snoVal.includes('ex-rate')) break;
+          const inv = String(cellVal(shOut, rInv, c)).trim();
+          const dateOut = rDate >= 0 ? parseExcelDate(cellVal(shOut, rDate, c), false) : '';
+          if (!inv && !dateOut) continue;
+          const pl = rPl >= 0 ? num(cellVal(shOut, rPl, c)) : 0;
+          const packPl = rPack >= 0 ? num(cellVal(shOut, rPack, c)) : pl;
+          const plChgVnd = rPlChg >= 0 ? num(cellVal(shOut, rPlChg, c)) : 0;
+          const palletKctc = (plChgVnd > 0 && exRate) ? Math.round(plChgVnd / (10 * exRate)) : Math.max(0, packPl - pl);
+          const liftOnVnd = rLiftOn >= 0 ? num(cellVal(shOut, rLiftOn, c)) : 0;
+          let transportVnd = 0;
+          if (rTransStart >= 0) {
+            const endR = rTot > rTransStart ? rTot - 1 : Math.min(range.e.r, rTransStart + 28);
+            for (let tr = rTransStart; tr <= endR; tr++) transportVnd += num(cellVal(shOut, tr, c));
+          }
+          outgoing.push({
+            id: uid('vkc_out'),
+            dateOut,
+            endUser: rEu >= 0 ? String(cellVal(shOut, rEu, c)).trim() : '',
+            invoice: inv,
+            pallet: pl,
+            packPallet: packPl,
+            palletKctc,
+            cds: rCds >= 0 ? num(cellVal(shOut, rCds, c)) : 1,
+            sku: rSku >= 0 ? num(cellVal(shOut, rSku, c)) : 0,
+            ton: rTon >= 0 ? num(cellVal(shOut, rTon, c)) : 0,
+            cbm: rCbm >= 0 ? num(cellVal(shOut, rCbm, c)) : 0,
+            hasCustomsOut: rCustOut >= 0 ? num(cellVal(shOut, rCustOut, c)) > 0 : false,
+            hasCustomsIn: rCustIn >= 0 ? num(cellVal(shOut, rCustIn, c)) > 0 : false,
+            hasLiquidation: rLiq >= 0 ? num(cellVal(shOut, rLiq, c)) > 0 : false,
+            hasDoCharge: rDo >= 0 ? num(cellVal(shOut, rDo, c)) > 0 : false,
+            hasOwnership: rOwn >= 0 ? num(cellVal(shOut, rOwn, c)) > 0 : false,
+            hasExtension: rExt >= 0 ? num(cellVal(shOut, rExt, c)) > 0 : false,
+            skipLiftOn: liftOnVnd === 0 && packPl === 0,
+            serviceVnd: rSrv >= 0 ? Math.round(num(cellVal(shOut, rSrv, c))) : 0,
+            transportVnd: Math.round(transportVnd),
+            truckNo: rTruck >= 0 ? String(cellVal(shOut, rTruck, c)).trim() : '',
+            remark: ''
+          });
+        }
+      }
+    }
+
+    // Storage Detail
+    const shStDet = findSheetByName(wb, ['Storage Charge in Detail']);
+    if (shStDet && shStDet['!ref']) {
+      const range = XLSX.utils.decode_range(shStDet['!ref']);
+      const rBal = findRowByLabel(shStDet, range, 1, s => s.includes('balance'));
+      if (rBal >= 0) storage.openingBalance = num(cellVal(shStDet, rBal, 2));
+      const rRate = findRowByLabel(shStDet, range, 1, s => s.includes('storage charge'));
+      if (rRate >= 0) {
+        const dr = num(cellVal(shStDet, rRate, 2));
+        if (dr > 0 && dr < 5) storage.palletDayRate = dr;
+      }
+      const rTot = findRowByLabel(shStDet, range, 1, s => s.includes('total (usd)') || s.includes('total usd'));
+      if (rTot >= 0) {
+        const usdTot = num(cellVal(shStDet, rTot, 4));
+        if (usdTot > 0) storage.overrideUsd = Math.round(usdTot * 100) / 100;
+      }
+    }
+
+    return {
+      exRate,
+      nishiDebitNo: meta.debitNo,
+      nishiDebitDate: meta.debitDate,
+      incoming,
+      outgoing,
+      storage,
+      summary: `Đã nhập Debit Note Vi Khổng (VND): ${incoming.length} lô Nhập, ${outgoing.length} lô Xuất${exRate ? ', tỷ giá ' + exRate.toLocaleString('en-US') : ''}.`
+    };
+  }
+
   window.KonoikeApp.Import = {
     importFollowingFile,
     importKctcFile,
     importNishiFile,
     importTariffFile,
+    importViKhongKctcFile,
+    importViKhongNasaFile,
+    importViKhongDebitFile,
     parseExcelDate
   };
 })();
